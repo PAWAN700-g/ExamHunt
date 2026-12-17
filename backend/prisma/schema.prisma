@@ -1,0 +1,110 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  STUDENT
+  ADMIN
+}
+
+// 1. User & Profile Models
+model User {
+  id           String        @id @default(uuid())
+  phoneNumber  String?       @unique
+  email        String?       @unique
+  password     String?
+  role         UserRole      @default(STUDENT)
+  isActive     Boolean       @default(true)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  profiles     Profile?
+  testAttempts TestAttempt[]
+
+  @@index([role])
+}
+
+model Profile {
+  id             String    @id @default(uuid())
+  userId         String    @unique
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName       String
+  targetExam     String    @default("JEE Mains")
+  age            Int?
+  school         String?
+  avatarUrl      String?
+  currentStreak  Int       @default(1)
+  longestStreak  Int       @default(1)
+  lastActiveDate DateTime?
+  streakHistory  Json?
+}
+
+// 2. Exam Structure Models
+model Exam {
+  id     String  @id @default(uuid())
+  name   String  @unique
+  shifts Shift[]
+}
+
+model Shift {
+  id        String        @id @default(uuid())
+  examId    String
+  exam      Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
+  name      String
+  date      DateTime
+  questions Question[]
+  attempts  TestAttempt[]
+
+  @@unique([examId, name])
+  @@index([examId])
+}
+
+model Question {
+  id            String  @id @default(uuid())
+  shiftId       String
+  shift         Shift   @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  subject       String
+  questionText  String  @db.Text
+  imageUrl      String?
+  optionA       String  @db.Text
+  optionB       String  @db.Text
+  optionC       String  @db.Text
+  optionD       String  @db.Text
+  correctOption String
+  positiveMarks Float   @default(4)
+  negativeMarks Float   @default(-1)
+
+  @@index([shiftId, subject])
+}
+
+// 3. Post-Exam Storage Models
+model TestAttempt {
+  id           String   @id @default(uuid())
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shiftId      String
+  shift        Shift    @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  score        Float
+  submittedAt  DateTime @default(now())
+  answersSaved Json
+
+  @@index([userId, submittedAt])
+  @@index([shiftId])
+}
+
+// 4. Support & Contact Inquiries
+model ContactMessage {
+  id        String   @id @default(uuid())
+  name      String
+  email     String
+  subject   String
+  message   String   @db.Text
+  status    String   @default("NEW")
+  createdAt DateTime @default(now())
+
+  @@index([email])
+  @@index([createdAt])
+}

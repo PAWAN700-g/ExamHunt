@@ -1,0 +1,30 @@
+# Google Services & Credentials
+google-services.json
+**/google-services.json
+*.pem
+*.key
+*.jks
+*.keystore
+
+# Environment Variables
+.env
+.env.*
+*.env
+!.env.example
+!**/.env.example
+
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build & Cache Outputs
+.next/
+out/
+build/
+dist/
+**/.gradle/
+**/build/
+*.log
+.idea/
+**/.idea/
+.DS_Store

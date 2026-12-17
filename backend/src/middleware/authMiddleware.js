@@ -1,0 +1,103 @@
+const jwt = require("jsonwebtoken");
+const prisma = require("../lib/prisma");
+const redisClient = require("../config/redis");
+
+function getJwtSecret() {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error("JWT_SECRET is not configured in environment variables.");
+  }
+  return secret;
+}
+
+/**
+ * Verifies the Bearer JWT, checks revocation blacklist, and loads active user.
+ */
+async function protect(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res
+        .status(401)
+        .json({ error: "Access denied. No authentication token provided." });
+    }
+
+    const token = authHeader.split(" ")[1]?.trim();
+    if (!token) {
+      return res
+        .status(401)
+        .json({ error: "Access denied. Authentication token is empty." });
+    }
+
+    try {
+      const revoked = await redisClient.get(`revoked_token:${token}`);
+      if (revoked) {
+        return res
+          .status(401)
+          .json({ error: "Session has been logged out. Please sign in again." });
+      }
+    } catch (cacheErr) {
+      console.warn("Token revocation check warning:", cacheErr.message);
+    }
+
+    const decoded = jwt.verify(token, getJwtSecret());
+    if (!decoded || !decoded.userId) {
+      return res.status(401).json({ error: "Invalid token payload." });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.userId },
+      select: { id: true, email: true, role: true, isActive: true },
+    });
+
+    if (!user) {
+      return res
+        .status(401)
+        .json({ error: "Account not found. Please register or sign in again." });
+    }
+
+    if (!user.isActive) {
+      return res
+        .status(403)
+        .json({ error: "This account has been deactivated." });
+    }
+
+    req.user = {
+      userId: user.id,
+      email: user.email,
+      role: user.role,
+    };
+    req.userId = user.id;
+    req.token = token;
+
+    return next();
+  } catch (error) {
+    if (error.name === "TokenExpiredError") {
+      return res
+        .status(401)
+        .json({ error: "Session expired. Please sign in again." });
+    }
+    return res
+      .status(401)
+      .json({ error: "Invalid or expired authentication token." });
+  }
+}
+
+/**
+ * Enforces role-based access control on protected routes.
+ */
+function requireRole(...allowedRoles) {
+  return (req, res, next) => {
+    if (!req.user || !allowedRoles.includes(req.user.role)) {
+      return res
+        .status(403)
+        .json({ error: "Forbidden. Insufficient permissions." });
+    }
+    return next();
+  };
+}
+
+module.exports = protect;
+module.exports.protect = protect;
+module.exports.requireRole = requireRole;
+module.exports.getJwtSecret = getJwtSecret;

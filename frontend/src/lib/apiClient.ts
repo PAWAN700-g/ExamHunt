@@ -1,0 +1,151 @@
+import { getApiBaseUrl } from "./apiConfig";
+
+export const API_BASE = getApiBaseUrl();
+
+export type AuthUser = {
+  id: string;
+  email: string;
+  role: "STUDENT" | "ADMIN";
+  fullName: string;
+  targetExam?: string;
+};
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return (
+    localStorage.getItem("token") ||
+    localStorage.getItem("backendToken") ||
+    null
+  );
+}
+
+export function setAuthSession(token: string, user: Partial<AuthUser>) {
+  if (typeof window === "undefined") return;
+  localStorage.setItem("token", token);
+  localStorage.setItem("backendToken", token);
+  if (user.fullName) localStorage.setItem("displayName", user.fullName);
+  if (user.email) localStorage.setItem("userEmail", user.email);
+  if (user.role) localStorage.setItem("userRole", user.role);
+}
+
+export function clearAuthSession() {
+  if (typeof window === "undefined") return;
+  localStorage.removeItem("token");
+  localStorage.removeItem("backendToken");
+  localStorage.removeItem("displayName");
+  localStorage.removeItem("userEmail");
+  localStorage.removeItem("userRole");
+}
+
+export async function apiRequest<T = any>(
+  path: string,
+  options: RequestInit & { auth?: boolean } = {}
+): Promise<T> {
+  const { auth = false, headers = {}, ...rest } = options;
+  const reqHeaders: Record<string, string> = {
+    ...(rest.body ? { "Content-Type": "application/json" } : {}),
+    ...(headers as Record<string, string>),
+  };
+
+  if (auth) {
+    const token = getAuthToken();
+    if (!token) {
+      throw new ApiError("Not authenticated. Please sign in.", 401);
+    }
+    reqHeaders.Authorization = `Bearer ${token}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE}${path}`, {
+      ...rest,
+      headers: reqHeaders,
+    });
+  } catch {
+    throw new ApiError(
+      `Could not reach ExamHunt API at ${API_BASE}. Make sure the backend server is running.`,
+      0
+    );
+  }
+
+  const contentType = response.headers.get("content-type") || "";
+  const isJson = contentType.includes("application/json");
+  const data = isJson ? await response.json() : null;
+
+  if (!response.ok) {
+    if (response.status === 401 && auth) {
+      clearAuthSession();
+    }
+    throw new ApiError(
+      data?.error || `Request failed with status ${response.status}`,
+      response.status
+    );
+  }
+
+  return (data ?? {}) as T;
+}
+
+export async function registerUser(payload: {
+  fullName: string;
+  email: string;
+  password: string;
+  targetExam?: string;
+}): Promise<{ message: string; token: string; user: AuthUser }> {
+  const result = await apiRequest<{
+    message: string;
+    token: string;
+    user: AuthUser;
+  }>("/api/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setAuthSession(result.token, result.user);
+  return result;
+}
+
+export async function loginUser(payload: {
+  email: string;
+  password: string;
+}): Promise<{ message: string; token: string; user: AuthUser }> {
+  const result = await apiRequest<{
+    message: string;
+    token: string;
+    user: AuthUser;
+  }>("/api/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setAuthSession(result.token, result.user);
+  return result;
+}
+
+export async function logoutUser(): Promise<void> {
+  const token = getAuthToken();
+  try {
+    if (token) {
+      await apiRequest("/api/auth/logout", {
+        method: "POST",
+        auth: true,
+      });
+    }
+  } catch {
+    // Always clear client session even if server is unreachable
+  } finally {
+    clearAuthSession();
+  }
+}
+
+export async function fetchCurrentUser(): Promise<{ user: AuthUser }> {
+  return apiRequest<{ user: AuthUser }>("/api/auth/me", {
+    method: "GET",
+    auth: true,
+  });
+}
