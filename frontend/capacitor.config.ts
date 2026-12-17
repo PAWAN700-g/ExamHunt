@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'com.ilovestudy.k121.company',
+  appId: 'com.examhunt.app',
   appName: 'ExamHunt',
   webDir: 'out',
 };

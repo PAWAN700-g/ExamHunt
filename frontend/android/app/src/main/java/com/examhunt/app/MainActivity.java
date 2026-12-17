@@ -1,4 +1,4 @@
-package com.ilovestudy.app;
+package com.examhunt.app;
 
 import com.getcapacitor.BridgeActivity;
 
