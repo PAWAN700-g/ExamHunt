@@ -17,6 +17,15 @@ google-services.json
 node_modules/
 **/node_modules/
 
+# Local Databases, Dumps & Backups
+pgdata/
+**/pgdata/
+*.dump
+*.bak
+backup*/
+*.sqlite
+*.sqlite3
+
 # Build & Cache Outputs
 .next/
 out/

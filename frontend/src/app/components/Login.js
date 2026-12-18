@@ -51,20 +51,18 @@ const Login = () => {
 
     setLoading(true);
     try {
-      if (isRegistering) {
-        await registerUser({
-          fullName: fullName.trim(),
-          email: trimmedEmail,
-          password,
-          targetExam,
-        });
-      } else {
-        await loginUser({
-          email: trimmedEmail,
-          password,
-        });
-      }
-      router.push("/pages/dashboard");
+      const authResult = isRegistering
+        ? await registerUser({
+            fullName: fullName.trim(),
+            email: trimmedEmail,
+            password,
+            targetExam,
+          })
+        : await loginUser({
+            email: trimmedEmail,
+            password,
+          });
+      router.push(authResult?.user?.role === "ADMIN" ? "/admin" : "/pages/dashboard");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Authentication failed. Please try again."

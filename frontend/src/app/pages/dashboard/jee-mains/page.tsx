@@ -84,7 +84,11 @@ function JeeExamPageContent() {
   const [expandedYear, setExpandedYear] = useState<number | null>(null);
   const [dbShifts, setDbShifts] = useState<any[]>([]);
 
-  const years = Array.from({ length: 10 }, (_, index) => 2026 - index);
+  const baseYears = Array.from({ length: 10 }, (_, index) => 2026 - index);
+  const dbYears = dbShifts
+    .map((s: any) => s.year || new Date(s.date).getUTCFullYear())
+    .filter((y: number) => Number.isFinite(y) && !baseYears.includes(y));
+  const years = Array.from(new Set([...dbYears, ...baseYears])).sort((a, b) => b - a);
 
   // ---------------------------------------------------------
   // Fetch database shifts
@@ -100,12 +104,17 @@ function JeeExamPageContent() {
 
         const data = await response.json();
 
-        const jeeMain = data.find(
-          (e: any) => e.name === "JEE Main"
-        );
+        const targetExam = data.find((e: any) => {
+          const lower = (e.name || "").toLowerCase();
+          return isAdvanced
+            ? lower === "jee advanced"
+            : lower === "jee main" || lower === "jee mains";
+        });
 
-        if (jeeMain && jeeMain.shifts) {
-          setDbShifts(jeeMain.shifts);
+        if (targetExam && targetExam.shifts) {
+          setDbShifts(targetExam.shifts);
+        } else {
+          setDbShifts([]);
         }
       } catch (error) {
         console.error(
@@ -116,27 +125,70 @@ function JeeExamPageContent() {
     };
 
     fetchDbShifts();
-  }, []);
+  }, [isAdvanced]);
 
   // ---------------------------------------------------------
-  // Start exam
+  // Derive exam date string (YYYY-MM-DD) from DB or shift label
+  // ---------------------------------------------------------
+  const deriveExamDate = (
+    shiftName: string,
+    year: number,
+    dbDate?: string
+  ): string => {
+    if (dbDate) {
+      const parsed = new Date(dbDate);
+      if (!isNaN(parsed.getTime())) {
+        return parsed.toISOString().split("T")[0];
+      }
+    }
+    const match = shiftName.match(/(\d+)\s+([A-Za-z]+)/);
+    if (match) {
+      const day = match[1].padStart(2, "0");
+      const monthKey = match[2].toLowerCase().slice(0, 3);
+      const monthMap: Record<string, string> = {
+        jan: "01",
+        feb: "02",
+        mar: "03",
+        apr: "04",
+        may: "05",
+        jun: "06",
+        jul: "07",
+        aug: "08",
+        sep: "09",
+        oct: "10",
+        nov: "11",
+        dec: "12",
+      };
+      const month = monthMap[monthKey];
+      if (month) {
+        return `${year}-${month}-${day}`;
+      }
+    }
+    return `${year}-01-01`;
+  };
+
+  // ---------------------------------------------------------
+  // Navigate to dedicated exam instructions page
   // ---------------------------------------------------------
   const handleStartExam = (
     name: string,
     year: number,
-    shiftId?: string
+    session: string,
+    shiftId?: string,
+    dbDate?: string
   ) => {
+    const examDate = deriveExamDate(name, year, dbDate);
+    const params = new URLSearchParams({
+      examName: displayName,
+      year: String(year),
+      session,
+      examDate,
+      shift: name,
+    });
     if (shiftId) {
-      router.push(
-        `/pages/dashboard/jee-mains/workspace?shiftId=${shiftId}&name=${encodeURIComponent(
-          name
-        )}&year=${year}`
-      );
-    } else {
-      alert(
-        `Launching Exam Workspace...\nSeries: ${displayName}\nYear: ${year}\nTarget: ${name}\n\n(This is a static mock card.)`
-      );
+      params.set("shiftId", shiftId);
     }
+    router.push(`/pages/dashboard/jee-mains/instructions?${params.toString()}`);
   };
 
   // ---------------------------------------------------------
@@ -150,22 +202,30 @@ function JeeExamPageContent() {
 
     const matchingDbShifts = dbShifts.filter((shift: any) => {
       const shiftDate = new Date(shift.date);
-
-      const shiftYear = shiftDate.getUTCFullYear();
+      const shiftYear = shift.year || shiftDate.getUTCFullYear();
       const shiftMonth = shiftDate.getUTCMonth();
+      const sessionLower = (shift.session || "").toLowerCase();
 
-      const matchesYear = shiftYear === year;
+      if (shiftYear !== year) return false;
 
-      const matchesAttempt =
-        (attempt === "january" && shiftMonth === 0) ||
-        (attempt === "april" && shiftMonth === 3);
+      if (sessionLower.includes("jan")) {
+        return attempt === "january";
+      }
+      if (sessionLower.includes("apr")) {
+        return attempt === "april";
+      }
 
-      return matchesYear && matchesAttempt;
+      if (shiftMonth === 0) return attempt === "january";
+      if (shiftMonth === 3) return attempt === "april";
+      // Fallback for custom-dated published sessions
+      return attempt === "january";
     });
 
     const combined: {
       name: string;
       id?: string;
+      date?: string;
+      questionCount?: number;
     }[] = [];
 
     // Database shifts first
@@ -173,6 +233,8 @@ function JeeExamPageContent() {
       combined.push({
         name: shift.name,
         id: shift.id,
+        date: shift.date,
+        questionCount: shift._count?.questions ?? 0,
       });
     });
 
@@ -439,6 +501,47 @@ function JeeExamPageContent() {
                       ========================================== */
                       <div className="grid gap-4 md:grid-cols-2">
 
+                        {dbShifts
+                          .filter(
+                            (s: any) =>
+                              (s.year || new Date(s.date).getUTCFullYear()) === year
+                          )
+                          .map((shift: any) => (
+                            <div
+                              key={shift.id}
+                              onClick={() =>
+                                handleStartExam(
+                                  shift.name,
+                                  year,
+                                  shift.session || "JEE Advanced",
+                                  shift.id,
+                                  shift.date
+                                )
+                              }
+                              className="group cursor-pointer rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-lg"
+                            >
+                              <div className="flex items-center justify-between gap-4">
+                                <div className="flex items-center gap-4">
+                                  <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
+                                    <DocumentIcon className="h-5 w-5" />
+                                  </div>
+                                  <div>
+                                    <p className="font-bold text-slate-800">
+                                      {shift.name}
+                                    </p>
+                                    <p className="mt-1 text-xs text-emerald-600 font-semibold">
+                                      Live Paper • {shift._count?.questions ?? 0} Questions
+                                    </p>
+                                  </div>
+                                </div>
+                                <span className="flex shrink-0 items-center gap-1 rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 transition group-hover:bg-emerald-600 group-hover:text-white">
+                                  Start Mock
+                                  <ArrowIcon />
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+
                         {[
                           {
                             title: "JEE Advanced - Paper 1",
@@ -459,7 +562,8 @@ function JeeExamPageContent() {
                             onClick={() =>
                               handleStartExam(
                                 paper.paper,
-                                year
+                                year,
+                                "JEE Advanced"
                               )
                             }
                             className="group cursor-pointer rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-indigo-300 hover:shadow-lg"
@@ -555,7 +659,9 @@ function JeeExamPageContent() {
                                     handleStartExam(
                                       shift.name,
                                       year,
-                                      shift.id
+                                      "January Attempt",
+                                      shift.id,
+                                      shift.date
                                     )
                                   }
                                   className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3.5 transition-all duration-200 hover:-translate-y-[1px] hover:border-blue-300 hover:bg-blue-50/30 hover:shadow-sm"
@@ -649,7 +755,9 @@ function JeeExamPageContent() {
                                     handleStartExam(
                                       shift.name,
                                       year,
-                                      shift.id
+                                      "April Attempt",
+                                      shift.id,
+                                      shift.date
                                     )
                                   }
                                   className="group flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3.5 transition-all duration-200 hover:-translate-y-[1px] hover:border-orange-300 hover:bg-orange-50/30 hover:shadow-sm"

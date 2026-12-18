@@ -11,18 +11,31 @@ enum UserRole {
   ADMIN
 }
 
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  EXPIRED
+}
+
+enum ExamStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
 // 1. User & Profile Models
 model User {
-  id           String        @id @default(uuid())
-  phoneNumber  String?       @unique
-  email        String?       @unique
+  id           String          @id @default(uuid())
+  phoneNumber  String?         @unique
+  email        String?         @unique
   password     String?
-  role         UserRole      @default(STUDENT)
-  isActive     Boolean       @default(true)
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  role         UserRole        @default(STUDENT)
+  isActive     Boolean         @default(true)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
   profiles     Profile?
   testAttempts TestAttempt[]
+  auditLogs    AdminAuditLog[]
 
   @@index([role])
 }
@@ -50,47 +63,74 @@ model Exam {
 }
 
 model Shift {
-  id        String        @id @default(uuid())
-  examId    String
-  exam      Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
-  name      String
-  date      DateTime
-  questions Question[]
-  attempts  TestAttempt[]
+  id              String        @id @default(uuid())
+  examId          String
+  exam            Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
+  name            String
+  date            DateTime
+  year            Int           @default(2026)
+  session         String        @default("January Attempt")
+  durationMinutes Int           @default(180)
+  maxMarks        Float         @default(300)
+  positiveMarks   Float         @default(4)
+  negativeMarks   Float         @default(-1)
+  status          ExamStatus    @default(DRAFT)
+  source          String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  questions       Question[]
+  attempts        TestAttempt[]
 
   @@unique([examId, name])
   @@index([examId])
+  @@index([status, year])
 }
 
 model Question {
-  id            String  @id @default(uuid())
+  id            String   @id @default(uuid())
   shiftId       String
-  shift         Shift   @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  shift         Shift    @relation(fields: [shiftId], references: [id], onDelete: Cascade)
   subject       String
-  questionText  String  @db.Text
+  topic         String   @default("General")
+  difficulty    String   @default("Medium")
+  questionType  String   @default("MCQ")
+  questionText  String   @db.Text
   imageUrl      String?
-  optionA       String  @db.Text
-  optionB       String  @db.Text
-  optionC       String  @db.Text
-  optionD       String  @db.Text
+  optionA       String   @db.Text
+  optionB       String   @db.Text
+  optionC       String   @db.Text
+  optionD       String   @db.Text
   correctOption String
-  positiveMarks Float   @default(4)
-  negativeMarks Float   @default(-1)
+  explanation   String?  @db.Text
+  positiveMarks Float    @default(4)
+  negativeMarks Float    @default(-1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
 
   @@index([shiftId, subject])
+  @@index([subject, topic, difficulty])
 }
 
-// 3. Post-Exam Storage Models
+// 3. Examination Attempt Storage (Active + Completed)
 model TestAttempt {
-  id           String   @id @default(uuid())
-  userId       String
-  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  shiftId      String
-  shift        Shift    @relation(fields: [shiftId], references: [id], onDelete: Cascade)
-  score        Float
-  submittedAt  DateTime @default(now())
-  answersSaved Json
+  id               String        @id @default(uuid())
+  userId           String
+  user             User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shiftId          String
+  shift            Shift         @relation(fields: [shiftId], references: [id], onDelete: Cascade)
+  status           AttemptStatus @default(IN_PROGRESS)
+  durationMinutes  Int           @default(180)
+  startedAt        DateTime      @default(now())
+  expiresAt        DateTime
+  submittedAt      DateTime?
+  score            Float         @default(0)
+  answersSaved     Json          @default("{}")
+  visitedQuestions Json          @default("[]")
+  markedForReview  Json          @default("{}")
+  questionTimers   Json          @default("{}")
+  updatedAt        DateTime      @updatedAt
 
+  @@index([userId, shiftId, status])
   @@index([userId, submittedAt])
   @@index([shiftId])
 }
@@ -107,4 +147,20 @@ model ContactMessage {
 
   @@index([email])
   @@index([createdAt])
+}
+
+// 5. Admin Audit Log
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  adminId    String
+  admin      User     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  adminEmail String
+  action     String
+  targetType String
+  targetId   String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([adminId, createdAt])
+  @@index([action, createdAt])
 }

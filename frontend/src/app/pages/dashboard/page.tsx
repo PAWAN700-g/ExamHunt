@@ -8,7 +8,7 @@ import {
   recordDailyCheckIn,
   type StreakData,
 } from "../../../lib/profileApi";
-import { getAuthToken, logoutUser } from "../../../lib/apiClient";
+import { fetchCurrentUser, getAuthToken, logoutUser } from "../../../lib/apiClient";
 
 import {
   GraduationCap,
@@ -26,6 +26,7 @@ import {
   Calendar,
   X,
   Zap,
+  ShieldCheck,
 } from "lucide-react";
 
 export default function GeneralDashboard() {
@@ -33,6 +34,7 @@ export default function GeneralDashboard() {
 
   const [loading, setLoading] = useState(true);
   const [displayName, setDisplayName] = useState("Student");
+  const [isAdmin, setIsAdmin] = useState(false);
   const [darkMode, setDarkMode] = useState(false);
   const [showStreakModal, setShowStreakModal] = useState(false);
   const [checkingIn, setCheckingIn] = useState(false);
@@ -58,13 +60,16 @@ export default function GeneralDashboard() {
       setDisplayName(storedName);
     }
 
-    Promise.all([fetchProfile(), fetchStreakData()])
-      .then(([prof, streak]) => {
+    Promise.all([fetchProfile(), fetchStreakData(), fetchCurrentUser().catch(() => null)])
+      .then(([prof, streak, me]) => {
         if (prof?.fullName) {
           setDisplayName(prof.fullName);
         }
         if (streak) {
           setStreakData(streak);
+        }
+        if (me?.user?.role === "ADMIN") {
+          setIsAdmin(true);
         }
       })
       .catch((err) => {
@@ -255,6 +260,17 @@ export default function GeneralDashboard() {
             >
               {darkMode ? "☀️" : "🌙"}
             </button>
+
+            {/* ================= ADMIN PANEL (ADMIN ONLY) ================= */}
+            {isAdmin && (
+              <button
+                onClick={() => router.push("/admin")}
+                className="h-10 px-4 flex items-center gap-2 bg-indigo-600 text-white rounded-full font-semibold text-sm shadow-sm hover:bg-indigo-700 hover:shadow-md transition-all duration-200 cursor-pointer"
+              >
+                <ShieldCheck size={16} />
+                <span className="hidden sm:inline">Admin Panel</span>
+              </button>
+            )}
 
             {/* ================= PROFILE ================= */}
             <button

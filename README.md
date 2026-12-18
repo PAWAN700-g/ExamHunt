@@ -1,16 +1,15 @@
 # ExamHunt
 
-**ExamHunt** is an independent competitive exam preparation platform for **JEE Mains**, **JEE Advanced**, **SSC CGL**, and **SSC CHSL**, featuring timed CBT mock tests, KaTeX scientific formula rendering, daily study streaks, and PostgreSQL-backed score analytics.
+**ExamHunt** is a full-stack competitive exam preparation platform for **JEE Mains**, **JEE Advanced**, **SSC CGL**, and **SSC CHSL**, featuring timed CBT mock tests, server-synced timers, durable PostgreSQL-backed attempts, KaTeX scientific rendering, daily study streaks, and a role-protected Admin & Question Bank Management Console.
 
 ---
 
 ## Tech Stack
 
-- **Frontend**: Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS v4, KaTeX, Lucide React
+- **Frontend**: Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS v4, KaTeX, Lucide React, SheetJS (`xlsx` for bulk question imports)
 - **Backend**: Node.js, Express v5, JWT Authentication, `bcryptjs`, Nodemailer
 - **Database & ORM**: PostgreSQL 18 + Prisma ORM v7 (`@prisma/adapter-pg`)
 - **Caching**: Redis (`ioredis`) with automatic in-memory fallback for local development
-- **Mobile Wrapper**: Capacitor 8 (`frontend/android`)
 
 ---
 
@@ -19,68 +18,146 @@
 ```text
 ILoveStudyAPP/
 ├── frontend/
-│   ├── public/                  # ExamHunt logo & question diagram assets
+│   ├── public/                  # ExamHunt logo & question assets
 │   └── src/
-│       ├── app/                 # Home, About, Contact, Login, Dashboard, Profile, CBT Workspaces
-│       └── lib/                 # Centralized API client (apiClient.ts, profileApi.ts, apiConfig.ts)
+│       ├── app/                 # Home, About, Contact, Login, Dashboard, Admin Console, CBT Workspaces
+│       └── lib/                 # Centralized API clients (apiClient.ts, adminApi.ts, profileApi.ts, apiConfig.ts)
 ├── backend/
 │   ├── prisma/                  # schema.prisma, migrations/, seed.js
+│   ├── scripts/                 # Local CLI utilities (bootstrap-admin.js + tests)
 │   └── src/
 │       ├── config/              # Redis client config
-│       ├── controllers/         # auth, profile, exam, test, contact controllers
+│       ├── controllers/         # auth, admin, profile, exam, test, contact controllers
 │       ├── lib/                 # Prisma Client singleton
 │       ├── middleware/          # JWT verification & role-based access control (protect, requireRole)
 │       ├── routes/              # Express API routes
 │       └── server.js            # Express entrypoint with CORS, security headers, error handling
 ├── DEPLOYMENT.md                # Production hosting guide
-└── package.json                 # Root monorepo helper scripts
+└── package.json                 # Root helper scripts
 ```
 
 ---
 
-## Local Setup
+## Environment Configuration
 
-### 1. Environment Variables
-Copy the example files and fill in your local credentials (never commit `.env` or `.env.local`):
+Copy the template files and fill in your local values before running the app. Never commit `.env` or `.env.local` files.
 
-```bash
-# Backend
-cp backend/.env.example backend/.env
+### Backend (`backend/.env` from `backend/.env.example`)
+| Variable | Purpose |
+| --- | --- |
+| `NODE_ENV` | `development` or `production` |
+| `PORT` | Backend API port (default `5000`) |
+| `DATABASE_URL` | PostgreSQL connection URL used by Prisma Client & Adapter |
+| `DIRECT_URL` | Direct PostgreSQL connection URL used by Prisma CLI migrations |
+| `JWT_SECRET` | Strong random signing secret (minimum 32+ characters) |
+| `JWT_EXPIRES_IN` | JWT validity duration (e.g. `7d`) |
+| `CORS_ORIGIN` | Allowed frontend origins (comma-separated, e.g. `http://localhost:3000`) |
+| `REDIS_URL` | Optional Redis connection URL (falls back cleanly to in-memory cache if absent) |
+| `EMAIL_*` / `SMTP_*` | Optional email / OTP transport settings |
+| `ADMIN_BOOTSTRAP_EMAIL` | Optional temporary env var used **only** when running the local admin bootstrap script |
 
-# Frontend
-cp frontend/.env.example frontend/.env.local
-```
+### Frontend (`frontend/.env.local` from `frontend/.env.example`)
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | ExamHunt backend base URL (e.g. `http://localhost:5000`) |
 
-### 2. Database Setup (PostgreSQL + Prisma)
+---
+
+## PostgreSQL & Prisma Setup
+
+Make sure PostgreSQL is running and `backend/.env` points `DATABASE_URL` and `DIRECT_URL` to your `examhunt` database, then run:
+
 ```bash
 cd backend
 npm install
-npx prisma migrate deploy
 npx prisma generate
-node prisma/seed.js
+npx prisma migrate deploy
+npx prisma migrate status
 ```
 
-### 3. Run Locally
-```bash
-# Terminal 1: Start Backend (http://localhost:5000)
-cd backend
-npm start
+Optional initial sample seed (if initializing a fresh database):
 
-# Terminal 2: Start Frontend (http://localhost:3000)
-cd frontend
-npm run dev
+```bash
+node prisma/seed.js
 ```
 
 ---
 
-## Connect to Your Own GitHub Repository
+## Backend Setup & Commands
 
-The original upstream remote has been removed so you will never accidentally push to it. To link your own repository:
+```bash
+cd backend
+npm install
+
+# Run in production mode (port 5000)
+npm start
+
+# Run with auto-reload (nodemon)
+npm run dev
+
+# Prisma utilities
+npm run db:generate
+npm run db:migrate
+
+# Run local admin bootstrap confirmation tests (no database mutations)
+node --test scripts/bootstrap-admin.test.js
+```
+
+---
+
+## Frontend Setup & Commands
+
+```bash
+cd frontend
+npm install
+
+# Start local development server (http://localhost:3000)
+npm run dev
+
+# Create production static build (outputs to frontend/out)
+npm run build
+```
+
+You can also run convenience scripts from the repository root (`package.json`):
+
+```bash
+npm run dev     # Starts Next.js frontend dev server
+npm run build   # Builds frontend production bundle
+npm start       # Starts Express backend server
+```
+
+---
+
+## Admin Bootstrap (One-Time Local CLI)
+
+Role promotion is restricted strictly to a local CLI script (`backend/scripts/bootstrap-admin.js`) with **no web or API endpoint**:
+
+1. Register the user account normally via `/login`.
+2. Pass that email via `ADMIN_BOOTSTRAP_EMAIL` along with `--confirm` and enter `PROMOTE` at the interactive prompt:
+
+```powershell
+# Windows PowerShell
+cd backend
+$env:ADMIN_BOOTSTRAP_EMAIL="your-admin-email@example.com"
+npm run admin:bootstrap -- --confirm
+Remove-Item Env:ADMIN_BOOTSTRAP_EMAIL
+```
+
+```bash
+# macOS / Linux
+ADMIN_BOOTSTRAP_EMAIL="your-admin-email@example.com" npm --prefix backend run admin:bootstrap -- --confirm
+```
+
+Re-running the script on an account that already has `ADMIN` exits cleanly without modifying data.
+
+---
+
+## Connecting to Your Own GitHub Repository
+
+Verify `git remote -v` is clean, then add your new repository remote and push when ready:
 
 ```bash
 git remote add origin https://github.com/<YOUR_USERNAME>/<YOUR_REPO_NAME>.git
-git add .
-git commit -m "Transform platform into ExamHunt"
 git branch -M main
 git push -u origin main
 ```

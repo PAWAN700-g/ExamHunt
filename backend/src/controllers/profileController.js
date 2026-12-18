@@ -288,7 +288,7 @@ exports.getTestAttempts = async (req, res) => {
     const userId = req.user.userId;
 
     const attempts = await prisma.testAttempt.findMany({
-      where: { userId },
+      where: { userId, status: "SUBMITTED" },
       include: {
         shift: {
           include: {
@@ -312,7 +312,7 @@ exports.getTestAttempts = async (req, res) => {
       const questionCount = attempt.shift?.questions?.length || 75;
       
       const maxMarks = questionCount > 0 
-        ? attempt.shift.questions.reduce((sum, q) => sum + (q.positiveMarks || 4), 0)
+        ? attempt.shift.questions.reduce((sum, q) => sum + Number(q.positiveMarks ?? 4), 0)
         : 300;
 
       const score = attempt.score;
@@ -352,15 +352,22 @@ exports.getTestAttempts = async (req, res) => {
       let unattemptedCount = 0;
 
       if (attempt.answersSaved && typeof attempt.answersSaved === 'object') {
-        const metrics = Object.values(attempt.answersSaved);
-        metrics.forEach((m) => {
-          if (m.selected) {
-            if (m.isCorrect) correctCount++;
-            else incorrectCount++;
-          } else {
-            unattemptedCount++;
-          }
-        });
+        if (attempt.answersSaved.summary) {
+          correctCount = attempt.answersSaved.summary.correctCount || 0;
+          incorrectCount = attempt.answersSaved.summary.incorrectCount || 0;
+          unattemptedCount = attempt.answersSaved.summary.unattemptedCount || 0;
+        } else {
+          const metricsSource = attempt.answersSaved.metrics || attempt.answersSaved;
+          const metrics = Object.values(metricsSource);
+          metrics.forEach((m) => {
+            if (m && m.selected) {
+              if (m.isCorrect) correctCount++;
+              else incorrectCount++;
+            } else {
+              unattemptedCount++;
+            }
+          });
+        }
       }
 
       return {
