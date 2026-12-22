@@ -3,11 +3,37 @@ import Link from "next/link";
 import { Award, CheckCircle2, Cpu, Database, Shield, Target } from "lucide-react";
 import { SiteHeader } from "../components/SiteHeader";
 import { SiteFooter } from "../components/SiteFooter";
+import { DEFAULT_OG_IMAGE, SITE_NAME, SITE_URL } from "../../lib/seo";
+
+const ABOUT_TITLE = "About Our CBT Platform & Architecture";
+const ABOUT_DESCRIPTION =
+  "Learn how ExamHunt delivers distraction-free computer-based test practice, server-verified scoring, and analytics across Engineering, SSC, Railway, Banking, and other exam categories.";
 
 export const metadata: Metadata = {
-  title: "About",
-  description:
-    "Learn about ExamHunt — our mission, independent testing architecture, and competitive exam preparation tools.",
+  title: ABOUT_TITLE,
+  description: ABOUT_DESCRIPTION,
+  alternates: {
+    canonical: "/about",
+  },
+  openGraph: {
+    type: "website",
+    url: `${SITE_URL}/about`,
+    siteName: SITE_NAME,
+    title: `${ABOUT_TITLE} | ${SITE_NAME}`,
+    description: ABOUT_DESCRIPTION,
+    images: [
+      {
+        url: DEFAULT_OG_IMAGE,
+        alt: "ExamHunt testing architecture overview",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: `${ABOUT_TITLE} | ${SITE_NAME}`,
+    description: ABOUT_DESCRIPTION,
+    images: [DEFAULT_OG_IMAGE],
+  },
 };
 
 export default function AboutPage() {

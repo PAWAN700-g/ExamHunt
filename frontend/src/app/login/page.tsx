@@ -1,6 +1,18 @@
+import type { Metadata } from "next";
 import React, { Suspense } from "react";
 import Link from "next/link";
 import Login from "../components/Login";
+import { NOINDEX_ROBOTS } from "../../lib/seo";
+
+export const metadata: Metadata = {
+  title: "Sign In or Create Account",
+  description:
+    "Sign in, create your student account, or reset your password on ExamHunt.",
+  robots: NOINDEX_ROBOTS,
+  alternates: {
+    canonical: "/login",
+  },
+};
 
 export default function LoginPage() {
   return (
