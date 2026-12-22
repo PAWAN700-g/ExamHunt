@@ -23,6 +23,7 @@ const {
   shutdownRateLimiters,
 } = require("./middleware/rateLimiter");
 const redisClient = require("./config/redis");
+const { getEmailDiagnostics, isEmailServiceConfigured } = require("./lib/emailService");
 
 const isProduction = process.env.NODE_ENV === "production";
 let trustProxySetting;
@@ -164,8 +165,9 @@ async function startServer() {
         REDIS_TLS: Boolean(process.env.REDIS_TLS),
         FRONTEND_URL: Boolean(process.env.FRONTEND_URL),
         CORS_ORIGIN: Boolean(process.env.CORS_ORIGIN),
-        EMAIL_CONFIGURED: Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS),
+        EMAIL_CONFIGURED: isEmailServiceConfigured(),
       },
+      emailConfig: getEmailDiagnostics(),
       databaseConfig: prisma.getDatabaseDiagnosticsSummary(),
       redisConfig: redisClient.getRedisDiagnosticsSummary(),
     };

@@ -228,7 +228,7 @@ const mockClient = {
     let deleted = 0;
     keys.forEach((k) => {
       if (Object.prototype.hasOwnProperty.call(store, k)) {
-        delete store[keyOr(k)];
+        delete store[k];
         deleted++;
       }
     });
@@ -420,6 +420,444 @@ async function isTokenRevoked(token) {
   return Boolean(mockVal);
 }
 
+function getUserRevokedBeforeKey(userId) {
+  return `user_revoked_before_ms:${String(userId)}`;
+}
+
+async function strictGet(key) {
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError(
+        "Redis service unavailable in production."
+      );
+    }
+    try {
+      return await client.get(key);
+    } catch {
+      throw new RedisUnavailableError("Redis read failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      return await client.get(key);
+    } catch {
+      // Development fallback
+    }
+  }
+  return mockClient.get(key);
+}
+
+async function strictSet(key, value, ttlSeconds) {
+  const safeTtl = Math.floor(Number(ttlSeconds) || 0);
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError(
+        "Redis service unavailable in production."
+      );
+    }
+    try {
+      return safeTtl > 0
+        ? await client.set(key, value, "EX", safeTtl)
+        : await client.set(key, value);
+    } catch {
+      throw new RedisUnavailableError("Redis write failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      return safeTtl > 0
+        ? await client.set(key, value, "EX", safeTtl)
+        : await client.set(key, value);
+    } catch {
+      // Development fallback
+    }
+  }
+  return safeTtl > 0
+    ? mockClient.set(key, value, "EX", safeTtl)
+    : mockClient.set(key, value);
+}
+
+async function strictDel(...keys) {
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError(
+        "Redis service unavailable in production."
+      );
+    }
+    try {
+      return await client.del(...keys);
+    } catch {
+      throw new RedisUnavailableError("Redis delete failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      return await client.del(...keys);
+    } catch {
+      // Development fallback
+    }
+  }
+  return mockClient.del(...keys);
+}
+
+async function strictIncrWithExpiry(key, ttlSeconds) {
+  const safeTtl = Math.max(1, Math.floor(Number(ttlSeconds) || 1));
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError(
+        "Redis service unavailable in production."
+      );
+    }
+    try {
+      const results = await client.multi().incr(key).ttl(key).exec();
+      if (!results || results.some(([err]) => err)) {
+        throw new Error("Redis incrWithExpiry failed");
+      }
+      const count = Number(results[0][1]);
+      const currentTtl = Number(results[1][1]);
+      if (count === 1 || currentTtl < 0) {
+        await client.expire(key, safeTtl);
+      }
+      return count;
+    } catch (err) {
+      if (err instanceof RedisUnavailableError) throw err;
+      throw new RedisUnavailableError("Redis counter increment failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      const results = await client.multi().incr(key).ttl(key).exec();
+      if (!results || results.some(([err]) => err)) {
+        throw new Error("Redis incrWithExpiry failed");
+      }
+      const count = Number(results[0][1]);
+      const currentTtl = Number(results[1][1]);
+      if (count === 1 || currentTtl < 0) {
+        await client.expire(key, safeTtl);
+      }
+      return count;
+    } catch {
+      // Development fallback
+    }
+  }
+  return mockClient.incrWithExpiry(key, safeTtl);
+}
+
+function parseJwtExpiryToSeconds(raw = process.env.JWT_EXPIRES_IN || "7d") {
+  const DEFAULT_SECONDS = 7 * 24 * 60 * 60;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return Math.ceil(raw);
+  }
+  const str = String(raw || "").trim();
+  if (!str) return DEFAULT_SECONDS;
+  if (/^\d+(\.\d+)?$/.test(str)) {
+    const secs = Number(str);
+    return Number.isFinite(secs) && secs > 0 ? Math.ceil(secs) : DEFAULT_SECONDS;
+  }
+  const match = str.match(
+    /^(\d+(?:\.\d+)?)\s*(ms|milliseconds?|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|wks?|weeks?|y|yrs?|years?)$/i
+  );
+  if (!match) {
+    return 30 * 24 * 60 * 60;
+  }
+  const val = Number(match[1]);
+  const unit = match[2].toLowerCase();
+  let multiplier = 1;
+  if (unit === "ms" || unit.startsWith("millisecond")) multiplier = 0.001;
+  else if (unit === "s" || unit.startsWith("sec")) multiplier = 1;
+  else if (unit === "m" || unit.startsWith("min")) multiplier = 60;
+  else if (unit === "h" || unit.startsWith("hr") || unit.startsWith("hour")) multiplier = 3600;
+  else if (unit === "d" || unit.startsWith("day")) multiplier = 86400;
+  else if (unit === "w" || unit.startsWith("wk") || unit.startsWith("week")) multiplier = 604800;
+  else if (unit === "y" || unit.startsWith("yr") || unit.startsWith("year")) multiplier = 31557600;
+  const computed = Math.ceil(val * multiplier);
+  return Number.isFinite(computed) && computed > 0 ? computed : DEFAULT_SECONDS;
+}
+
+function getDefaultUserRevocationTtlSeconds() {
+  const maxJwtSeconds = parseJwtExpiryToSeconds(process.env.JWT_EXPIRES_IN || "7d");
+  return Math.min(2147483647, Math.max(8 * 24 * 60 * 60, maxJwtSeconds + 3600));
+}
+
+const LUA_ISSUE_OTP = `
+if redis.call("GET", KEYS[1]) then
+  return 0
+end
+redis.call("SET", KEYS[2], ARGV[1], "EX", tonumber(ARGV[2]))
+return 1
+`;
+
+const LUA_REVOKE_OTP = `
+if ARGV[1] ~= "" then
+  local cur = redis.call("GET", KEYS[1])
+  if not cur or cur ~= ARGV[1] then
+    return 0
+  end
+end
+return redis.call("DEL", KEYS[1])
+`;
+
+const LUA_VERIFY_OTP = `
+if redis.call("GET", KEYS[1]) then
+  return { "LOCKED", 0 }
+end
+local stored = redis.call("GET", KEYS[2])
+local maxAttempts = tonumber(ARGV[2])
+local lockoutSec = tonumber(ARGV[3])
+if not stored or stored ~= ARGV[1] then
+  local attempts = redis.call("INCR", KEYS[3])
+  if attempts == 1 or redis.call("TTL", KEYS[3]) < 0 then
+    redis.call("EXPIRE", KEYS[3], lockoutSec)
+  end
+  if attempts >= maxAttempts then
+    redis.call("SET", KEYS[1], "1", "EX", lockoutSec)
+    redis.call("DEL", KEYS[2], KEYS[3])
+    return { "LOCKED_NOW", attempts }
+  end
+  if not stored then
+    return { "MISSING", attempts }
+  end
+  return { "INVALID", attempts }
+end
+local deleted = redis.call("DEL", KEYS[2])
+redis.call("DEL", KEYS[3])
+if deleted == 1 then
+  return { "OK", 0 }
+end
+return { "MISSING", 0 }
+`;
+
+function readMockEntrySync(key) {
+  const entry = store[key];
+  if (!entry) return null;
+  if (entry.expires && entry.expires < Date.now()) {
+    delete store[key];
+    return null;
+  }
+  return entry.value;
+}
+
+function writeMockEntrySync(key, value, ttlSeconds) {
+  store[key] = {
+    value,
+    expires: ttlSeconds > 0 ? Date.now() + Number(ttlSeconds) * 1000 : null,
+  };
+}
+
+function incrMockEntrySync(key, ttlSeconds) {
+  const now = Date.now();
+  const existing = store[key];
+  if (!existing || (existing.expires && existing.expires < now)) {
+    writeMockEntrySync(key, "1", ttlSeconds);
+    return 1;
+  }
+  const next = (parseInt(existing.value, 10) || 0) + 1;
+  existing.value = String(next);
+  if (!existing.expires) {
+    existing.expires = now + Number(ttlSeconds) * 1000;
+  }
+  return next;
+}
+
+function timingSafeStringMatch(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+async function issueOtpChallengeAtomic(lockoutKey, otpKey, hashedOtp, ttlSeconds) {
+  const safeTtl = Math.max(1, Math.floor(Number(ttlSeconds) || 300));
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError("Redis service unavailable in production.");
+    }
+    try {
+      const res = await client.eval(
+        LUA_ISSUE_OTP,
+        2,
+        lockoutKey,
+        otpKey,
+        hashedOtp,
+        String(safeTtl)
+      );
+      return Number(res) === 1;
+    } catch (err) {
+      if (err instanceof RedisUnavailableError) throw err;
+      throw new RedisUnavailableError("Atomic OTP issue failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      const res = await client.eval(
+        LUA_ISSUE_OTP,
+        2,
+        lockoutKey,
+        otpKey,
+        hashedOtp,
+        String(safeTtl)
+      );
+      return Number(res) === 1;
+    } catch {
+      // Development fallback
+    }
+  }
+
+  if (readMockEntrySync(lockoutKey)) {
+    return false;
+  }
+  writeMockEntrySync(otpKey, hashedOtp, safeTtl);
+  return true;
+}
+
+async function revokeOtpChallengeAtomic(otpKey, expectedHash = "") {
+  const safeExpected = typeof expectedHash === "string" ? expectedHash : "";
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError("Redis service unavailable in production.");
+    }
+    try {
+      const res = await client.eval(LUA_REVOKE_OTP, 1, otpKey, safeExpected);
+      return Number(res) === 1;
+    } catch (err) {
+      if (err instanceof RedisUnavailableError) throw err;
+      throw new RedisUnavailableError("Atomic OTP revoke failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      const res = await client.eval(LUA_REVOKE_OTP, 1, otpKey, safeExpected);
+      return Number(res) === 1;
+    } catch {
+      // Development fallback
+    }
+  }
+
+  const cur = readMockEntrySync(otpKey);
+  if (safeExpected && (!cur || !timingSafeStringMatch(cur, safeExpected))) {
+    return false;
+  }
+  if (cur === null) return false;
+  delete store[otpKey];
+  return true;
+}
+
+async function verifyOtpChallengeAtomic(
+  lockoutKey,
+  otpKey,
+  attemptsKey,
+  submittedHash,
+  maxAttempts,
+  lockoutSeconds
+) {
+  const safeMax = Math.max(1, Math.floor(Number(maxAttempts) || 5));
+  const safeLockout = Math.max(1, Math.floor(Number(lockoutSeconds) || 900));
+
+  if (isProduction) {
+    if (!isLiveRedisConnected()) {
+      throw new RedisUnavailableError("Redis service unavailable in production.");
+    }
+    try {
+      const res = await client.eval(
+        LUA_VERIFY_OTP,
+        3,
+        lockoutKey,
+        otpKey,
+        attemptsKey,
+        submittedHash,
+        String(safeMax),
+        String(safeLockout)
+      );
+      return {
+        code: String(res?.[0] || "MISSING"),
+        attempts: Number(res?.[1] || 0),
+      };
+    } catch (err) {
+      if (err instanceof RedisUnavailableError) throw err;
+      throw new RedisUnavailableError("Atomic OTP verification failed in production.");
+    }
+  }
+
+  if (isLiveRedisConnected()) {
+    try {
+      const res = await client.eval(
+        LUA_VERIFY_OTP,
+        3,
+        lockoutKey,
+        otpKey,
+        attemptsKey,
+        submittedHash,
+        String(safeMax),
+        String(safeLockout)
+      );
+      return {
+        code: String(res?.[0] || "MISSING"),
+        attempts: Number(res?.[1] || 0),
+      };
+    } catch {
+      // Development fallback
+    }
+  }
+
+  // Synchronous single-turn evaluation with zero awaits guarantees atomicity in mockClient
+  if (readMockEntrySync(lockoutKey)) {
+    return { code: "LOCKED", attempts: 0 };
+  }
+  const stored = readMockEntrySync(otpKey);
+  if (!stored || !timingSafeStringMatch(stored, submittedHash)) {
+    const attempts = incrMockEntrySync(attemptsKey, safeLockout);
+    if (attempts >= safeMax) {
+      writeMockEntrySync(lockoutKey, "1", safeLockout);
+      delete store[otpKey];
+      delete store[attemptsKey];
+      return { code: "LOCKED_NOW", attempts };
+    }
+    return { code: stored ? "INVALID" : "MISSING", attempts };
+  }
+
+  const existed = Object.prototype.hasOwnProperty.call(store, otpKey);
+  delete store[otpKey];
+  delete store[attemptsKey];
+  return existed ? { code: "OK", attempts: 0 } : { code: "MISSING", attempts: 0 };
+}
+
+async function revokeAllUserTokensBefore(
+  userId,
+  cutoffMs = Date.now(),
+  ttlSeconds = getDefaultUserRevocationTtlSeconds()
+) {
+  if (!userId) return false;
+  const key = getUserRevokedBeforeKey(userId);
+  await strictSet(key, String(cutoffMs), ttlSeconds);
+  return true;
+}
+
+async function isUserTokenInvalidated(userId, tokenIssuedMs, tokenIatSeconds) {
+  if (!userId) return true;
+  const key = getUserRevokedBeforeKey(userId);
+  const rawCutoff = await strictGet(key);
+  if (!rawCutoff) return false;
+
+  const cutoffMs = Number(rawCutoff);
+  if (!Number.isFinite(cutoffMs)) return false;
+
+  const issuedMs =
+    typeof tokenIssuedMs === "number" && Number.isFinite(tokenIssuedMs)
+      ? tokenIssuedMs
+      : typeof tokenIatSeconds === "number" && Number.isFinite(tokenIatSeconds)
+      ? tokenIatSeconds * 1000
+      : 0;
+
+  return issuedMs <= cutoffMs;
+}
+
 const proxiedClient = {
   set(...args) {
     return isLiveRedisConnected() ? client.set(...args) : mockClient.set(...args);
@@ -467,6 +905,18 @@ const proxiedClient = {
   getRevokedTokenKey,
   revokeToken,
   isTokenRevoked,
+  getUserRevokedBeforeKey,
+  parseJwtExpiryToSeconds,
+  getDefaultUserRevocationTtlSeconds,
+  revokeAllUserTokensBefore,
+  isUserTokenInvalidated,
+  issueOtpChallengeAtomic,
+  revokeOtpChallengeAtomic,
+  verifyOtpChallengeAtomic,
+  strictGet,
+  strictSet,
+  strictDel,
+  strictIncrWithExpiry,
   RedisUnavailableError,
   getInternalClientStatus() {
     return {

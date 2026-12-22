@@ -1,182 +1,200 @@
 const crypto = require("crypto");
 const redisClient = require("../config/redis");
 
-const OTP_TTL_SECONDS = 300; // 5 minutes
+const OTP_TTL_SECONDS = 300;
 const OTP_MAX_FAILED_ATTEMPTS = 5;
-const OTP_LOCKOUT_SECONDS = 900; // 15 minutes
+const OTP_LOCKOUT_SECONDS = 900;
 
-// Per-email promise mutex to serialize simultaneous requests in this process
-const emailLocks = new Map();
+const OTP_NAMESPACES = Object.freeze({
+  AUTH: "otp",
+  PASSWORD_RESET: "pwreset",
+});
 
-function withEmailLock(email, fn) {
-  const prev = emailLocks.get(email) || Promise.resolve();
-  const next = prev.then(fn, fn);
-  const cleanup = next.then(
-    () => {
-      if (emailLocks.get(email) === cleanup) {
-        emailLocks.delete(email);
-      }
-    },
-    () => {
-      if (emailLocks.get(email) === cleanup) {
-        emailLocks.delete(email);
-      }
+// In-process fallback secret only for local dev/tests when JWT_SECRET/OTP_HMAC_SECRET is unset
+const EPHEMERAL_DEV_HMAC_SECRET = crypto.randomBytes(32).toString("hex");
+
+function normalizeEmail(email) {
+  return String(email || "").trim().toLowerCase();
+}
+
+function resolveNamespace(namespace = OTP_NAMESPACES.AUTH) {
+  const ns = String(namespace || OTP_NAMESPACES.AUTH).trim().toLowerCase();
+  if (ns === OTP_NAMESPACES.AUTH || ns === OTP_NAMESPACES.PASSWORD_RESET) {
+    return ns;
+  }
+  throw new Error(`Unsupported OTP namespace: ${ns}`);
+}
+
+function getOtpHmacKey() {
+  const configured =
+    (typeof process.env.OTP_HMAC_SECRET === "string" && process.env.OTP_HMAC_SECRET.trim()) ||
+    (typeof process.env.JWT_SECRET === "string" && process.env.JWT_SECRET.trim()) ||
+    "";
+
+  if (!configured) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("OTP HMAC secret requires JWT_SECRET or OTP_HMAC_SECRET in production.");
     }
-  );
-  emailLocks.set(email, cleanup);
-  return next;
+    return EPHEMERAL_DEV_HMAC_SECRET;
+  }
+
+  return configured;
 }
 
-function getOtpKey(email) {
-  return `otp:${email}`;
+function getChallengeKeys(normalizedEmail, namespace = OTP_NAMESPACES.AUTH) {
+  const ns = resolveNamespace(namespace);
+  const prefix = ns === OTP_NAMESPACES.AUTH ? "otp" : "pwreset";
+  return {
+    namespace: ns,
+    otpKey: ns === OTP_NAMESPACES.AUTH ? `otp:${normalizedEmail}` : `pwreset_otp:${normalizedEmail}`,
+    attemptsKey: `${prefix}_attempts:${normalizedEmail}`,
+    lockoutKey: `${prefix}_lockout:${normalizedEmail}`,
+  };
 }
 
-function getAttemptsKey(email) {
-  return `otp_attempts:${email}`;
-}
-
-function getLockoutKey(email) {
-  return `otp_lockout:${email}`;
-}
-
-function hashOtpToBuffer(otp) {
-  return crypto.createHash("sha256").update(String(otp), "utf8").digest();
+function hashOtp(otp, normalizedEmail = "", namespace = OTP_NAMESPACES.AUTH) {
+  const ns = resolveNamespace(namespace);
+  const domainInput =
+    ns === OTP_NAMESPACES.PASSWORD_RESET
+      ? `${ns}:${normalizeEmail(normalizedEmail)}:${String(otp).trim()}`
+      : `${ns}:${String(otp).trim()}`;
+  return crypto
+    .createHmac("sha256", getOtpHmacKey())
+    .update(domainInput, "utf8")
+    .digest("hex");
 }
 
 function generateOtpCode() {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-function timingSafeOtpMatch(storedHexHash, candidateOtp) {
-  if (
-    typeof storedHexHash !== "string" ||
-    !/^[0-9a-f]{64}$/i.test(storedHexHash) ||
-    typeof candidateOtp !== "string" ||
-    candidateOtp.length === 0
-  ) {
-    return false;
-  }
-
-  const storedBuf = Buffer.from(storedHexHash, "hex");
-  const candidateBuf = hashOtpToBuffer(candidateOtp);
-
-  if (storedBuf.length !== candidateBuf.length) {
-    return false;
-  }
-
-  return crypto.timingSafeEqual(storedBuf, candidateBuf);
+function safeEqualHex(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  const bufA = Buffer.from(a, "utf8");
+  const bufB = Buffer.from(b, "utf8");
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
-/**
- * Generates and stores a hashed 6-digit OTP unless the email is locked out
- * from repeated failed verification attempts. Never logs OTP values.
- */
-async function issueOtpChallenge(email) {
-  return withEmailLock(email, async () => {
-    const locked = await redisClient.get(getLockoutKey(email));
-    if (locked) {
-      return {
-        locked: true,
-        error:
-          "Too many failed verification attempts. Please wait 15 minutes before requesting a new code.",
-      };
-    }
+function timingSafeOtpMatch(
+  storedHash,
+  candidateOtp,
+  email = "",
+  namespace = OTP_NAMESPACES.AUTH
+) {
+  const submittedHash = hashOtp(candidateOtp, email, namespace);
+  return safeEqualHex(storedHash, submittedHash);
+}
 
-    const otp = generateOtpCode();
-    const otpHash = hashOtpToBuffer(otp).toString("hex");
+async function issueOtpChallenge(email, options = {}) {
+  const normalizedEmail = normalizeEmail(email);
+  const { namespace = OTP_NAMESPACES.AUTH } = options;
+  const keys = getChallengeKeys(normalizedEmail, namespace);
 
-    // Preserve existing otp_attempts so resending does not reset brute-force tracking
-    await redisClient.set(getOtpKey(email), otpHash, "EX", OTP_TTL_SECONDS);
+  const otp = generateOtpCode();
+  const hashed = hashOtp(otp, normalizedEmail, keys.namespace);
 
+  // Atomic check-lockout + set-OTP in Redis Lua so concurrent instances cannot bypass lockouts
+  const issued = await redisClient.issueOtpChallengeAtomic(
+    keys.lockoutKey,
+    keys.otpKey,
+    hashed,
+    OTP_TTL_SECONDS
+  );
+
+  if (!issued) {
     return {
-      locked: false,
-      otp,
-      ttlSeconds: OTP_TTL_SECONDS,
+      locked: true,
+      status: 429,
+      error:
+        "Too many incorrect verification attempts. Please wait 15 minutes before trying again.",
     };
-  });
+  }
+
+  return {
+    locked: false,
+    otp,
+  };
 }
 
-async function revokeOtpChallengeOnly(email) {
-  await redisClient.del(getOtpKey(email));
+async function revokeOtpChallengeOnly(email, options = {}) {
+  const normalizedEmail = normalizeEmail(email);
+  const { namespace = OTP_NAMESPACES.AUTH, expectedOtp = null } = options;
+  const keys = getChallengeKeys(normalizedEmail, namespace);
+
+  const expectedHash =
+    expectedOtp !== null && expectedOtp !== undefined
+      ? hashOtp(expectedOtp, normalizedEmail, keys.namespace)
+      : "";
+
+  return redisClient.revokeOtpChallengeAtomic(keys.otpKey, expectedHash);
 }
 
-/**
- * Atomically verifies a 6-digit OTP with constant-time comparison, max 5 failed
- * attempts, lockout, and single-use deletion guaranteed under concurrent requests.
- */
-async function verifyOtpChallenge(email, candidateOtp) {
-  return withEmailLock(email, async () => {
-    const locked = await redisClient.get(getLockoutKey(email));
-    if (locked) {
-      return {
-        ok: false,
-        status: 429,
-        locked: true,
-        error:
-          "Too many failed verification attempts. Please wait 15 minutes before trying again.",
-      };
-    }
+async function verifyOtpChallenge(email, otpInput, options = {}) {
+  const normalizedEmail = normalizeEmail(email);
+  const submittedOtp = String(otpInput || "").trim();
+  const { namespace = OTP_NAMESPACES.AUTH } = options;
+  const keys = getChallengeKeys(normalizedEmail, namespace);
 
-    const storedHash = await redisClient.get(getOtpKey(email));
-    if (!storedHash) {
-      return {
-        ok: false,
-        status: 400,
-        locked: false,
-        error: "Invalid or expired verification code.",
-      };
-    }
+  const submittedHash = hashOtp(submittedOtp, normalizedEmail, keys.namespace);
 
-    const normalizedCandidate = typeof candidateOtp === "string" ? candidateOtp.trim() : "";
-    const isValidFormat = /^\d{6}$/.test(normalizedCandidate);
-    const matched = isValidFormat && timingSafeOtpMatch(storedHash, normalizedCandidate);
+  // Atomic check-lockout + verify + attempt tracking + consume in Redis Lua across all instances
+  const outcome = await redisClient.verifyOtpChallengeAtomic(
+    keys.lockoutKey,
+    keys.otpKey,
+    keys.attemptsKey,
+    submittedHash,
+    OTP_MAX_FAILED_ATTEMPTS,
+    OTP_LOCKOUT_SECONDS
+  );
 
-    if (matched) {
-      // Atomic single-use deletion: only one concurrent caller can observe deletedCount === 1
-      const deletedCount = await redisClient.del(getOtpKey(email));
-      if (deletedCount !== 1) {
-        return {
-          ok: false,
-          status: 400,
-          locked: false,
-          error: "Invalid or expired verification code.",
-        };
-      }
-      await redisClient.del(getAttemptsKey(email));
-      return { ok: true, status: 200 };
-    }
+  if (outcome.code === "OK") {
+    return { ok: true, status: 200, locked: false };
+  }
 
-    const attempts = await redisClient.incrWithExpiry(
-      getAttemptsKey(email),
-      OTP_LOCKOUT_SECONDS
-    );
+  if (outcome.code === "LOCKED") {
+    return {
+      ok: false,
+      status: 429,
+      locked: true,
+      error:
+        "Too many incorrect verification attempts. Please wait 15 minutes before requesting a new code.",
+    };
+  }
 
-    if (attempts >= OTP_MAX_FAILED_ATTEMPTS) {
-      await redisClient.del(getOtpKey(email));
-      await redisClient.set(getLockoutKey(email), "1", "EX", OTP_LOCKOUT_SECONDS);
-      await redisClient.del(getAttemptsKey(email));
-      return {
-        ok: false,
-        status: 429,
-        locked: true,
-        error:
-          "Maximum verification attempts exceeded. This code has been invalidated; please wait 15 minutes.",
-      };
-    }
+  if (outcome.code === "LOCKED_NOW") {
+    return {
+      ok: false,
+      status: 429,
+      locked: true,
+      error:
+        "Too many incorrect verification attempts. Verification has been locked for 15 minutes.",
+    };
+  }
 
+  if (outcome.code === "MISSING") {
     return {
       ok: false,
       status: 400,
       locked: false,
-      error: "Invalid or expired verification code.",
+      error: "Verification code expired or not found.",
     };
-  });
+  }
+
+  const remaining = Math.max(0, OTP_MAX_FAILED_ATTEMPTS - (outcome.attempts || 0));
+  return {
+    ok: false,
+    status: 400,
+    locked: false,
+    error: `Invalid verification code. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
+  };
 }
 
 module.exports = {
   OTP_TTL_SECONDS,
   OTP_MAX_FAILED_ATTEMPTS,
   OTP_LOCKOUT_SECONDS,
+  OTP_NAMESPACES,
   generateOtpCode,
   timingSafeOtpMatch,
   issueOtpChallenge,

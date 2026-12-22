@@ -119,6 +119,8 @@ const STRICT_RATE_LIMITED_PATHS = new Set([
   "/api/auth/register",
   "/api/auth/send-otp",
   "/api/auth/verify-otp",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
   "/api/contact",
 ]);
 
@@ -127,6 +129,8 @@ const RATE_LIMIT_CONFIG = {
   register: { windowMs: 60 * 60 * 1000, limit: 5 },
   sendOtp: { windowMs: 15 * 60 * 1000, limit: 5 },
   verifyOtp: { windowMs: 15 * 60 * 1000, limit: 10 },
+  forgotPassword: { windowMs: 15 * 60 * 1000, limit: 5 },
+  resetPassword: { windowMs: 15 * 60 * 1000, limit: 10 },
   contact: { windowMs: 60 * 60 * 1000, limit: 5 },
   generalApi: { windowMs: 15 * 60 * 1000, limit: 300 },
 };
@@ -157,6 +161,20 @@ const verifyOtpLimiter = createLimiter({
   windowMs: RATE_LIMIT_CONFIG.verifyOtp.windowMs,
   limit: RATE_LIMIT_CONFIG.verifyOtp.limit,
   message: "Too many OTP verification attempts. Please wait 15 minutes before retrying.",
+});
+
+const forgotPasswordLimiter = createLimiter({
+  prefix: "rl:forgot-password:",
+  windowMs: RATE_LIMIT_CONFIG.forgotPassword.windowMs,
+  limit: RATE_LIMIT_CONFIG.forgotPassword.limit,
+  message: "Too many password reset requests. Please wait 15 minutes before trying again.",
+});
+
+const resetPasswordLimiter = createLimiter({
+  prefix: "rl:reset-password:",
+  windowMs: RATE_LIMIT_CONFIG.resetPassword.windowMs,
+  limit: RATE_LIMIT_CONFIG.resetPassword.limit,
+  message: "Too many password reset attempts. Please wait 15 minutes before retrying.",
 });
 
 const contactLimiter = createLimiter({
@@ -196,6 +214,8 @@ module.exports = {
   registerLimiter,
   sendOtpLimiter,
   verifyOtpLimiter,
+  forgotPasswordLimiter,
+  resetPasswordLimiter,
   contactLimiter,
   generalApiLimiter,
   getRateLimiterMode,

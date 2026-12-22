@@ -11,6 +11,10 @@ const {
   parsePaginationParams,
   buildPaginationMeta,
 } = require("../lib/pagination");
+const {
+  isEmailServiceConfigured,
+  getEmailProviderName,
+} = require("../lib/emailService");
 
 const VALID_DIFFICULTIES = new Set(["Easy", "Medium", "Hard"]);
 const VALID_TYPES = new Set(["MCQ", "NUMERICAL"]);
@@ -1410,7 +1414,8 @@ exports.getSettings = async (req, res) => {
         environment: process.env.NODE_ENV || "development",
         databaseProvider: "PostgreSQL (Prisma ORM)",
         cacheMode: redisStatus,
-        emailServiceConfigured: Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS),
+        emailServiceConfigured: isEmailServiceConfigured(),
+        emailProvider: getEmailProviderName(),
         defaultDurationMinutes: 180,
         defaultPositiveMarks: 4,
         defaultNegativeMarks: -1,

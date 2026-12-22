@@ -1,10 +1,16 @@
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const nodemailer = require("nodemailer");
 const prisma = require("../lib/prisma");
 const redisClient = require("../config/redis");
 const { getJwtSecret } = require("../middleware/authMiddleware");
 const {
+  EmailNotConfiguredError,
+  EmailDeliveryError,
+  isEmailServiceConfigured,
+  sendTransactionalEmail,
+} = require("../lib/emailService");
+const {
+  OTP_NAMESPACES,
   issueOtpChallenge,
   revokeOtpChallengeOnly,
   verifyOtpChallenge,
@@ -27,38 +33,16 @@ function validateNewPassword(password) {
   return null;
 }
 
-function signAuthToken(user) {
+function signAuthToken(user, tokenIssuedMs = Date.now()) {
+  const tokenVersion = Number(user?.tokenVersion);
+  if (!Number.isInteger(tokenVersion) || tokenVersion < 1) {
+    throw new Error("Cannot issue authentication token without valid tokenVersion.");
+  }
   return jwt.sign(
-    { userId: user.id, role: user.role },
+    { userId: user.id, role: user.role, tokenVersion, tokenIssuedMs },
     getJwtSecret(),
     { algorithm: "HS256", expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
   );
-}
-
-function createEmailTransporter() {
-  if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
-    return null;
-  }
-
-  if (process.env.SMTP_HOST) {
-    return nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: parseInt(process.env.SMTP_PORT || "587", 10),
-      secure: process.env.SMTP_SECURE === "true",
-      auth: {
-        user: process.env.EMAIL_USER,
-        pass: process.env.EMAIL_PASS,
-      },
-    });
-  }
-
-  return nodemailer.createTransport({
-    service: process.env.EMAIL_SERVICE || "gmail",
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
 }
 
 // 1. Register new student account
@@ -121,7 +105,7 @@ exports.register = async (req, res) => {
           password: hashedPassword,
           role: "STUDENT",
         },
-        select: { id: true, email: true, role: true },
+        select: { id: true, email: true, role: true, tokenVersion: true },
       });
 
       const profile = await tx.profile.create({
@@ -172,6 +156,8 @@ exports.login = async (req, res) => {
         .json({ error: "Email and password are required to log in." });
     }
 
+    // Record timestamp BEFORE reading user hash so concurrent password reset strictly invalidates stale logins
+    const credentialCheckStartedMs = Date.now();
     const user = await prisma.user.findUnique({
       where: { email: rawEmail },
       include: { profiles: true },
@@ -190,7 +176,32 @@ exports.login = async (req, res) => {
       return res.status(401).json({ error: "Invalid email or password." });
     }
 
-    const token = signAuthToken(user);
+    const latestUser = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { isActive: true, tokenVersion: true },
+    });
+    if (
+      !latestUser ||
+      !latestUser.isActive ||
+      latestUser.tokenVersion !== user.tokenVersion
+    ) {
+      return res.status(401).json({
+        error: "Password was recently updated. Please sign in again.",
+      });
+    }
+
+    const invalidatedDuringLogin = await redisClient.isUserTokenInvalidated(
+      user.id,
+      credentialCheckStartedMs,
+      Math.floor(credentialCheckStartedMs / 1000)
+    );
+    if (invalidatedDuringLogin) {
+      return res.status(401).json({
+        error: "Password was recently updated. Please sign in again.",
+      });
+    }
+
+    const token = signAuthToken(user, credentialCheckStartedMs);
 
     return res.status(200).json({
       message: "Login successful!",
@@ -204,6 +215,11 @@ exports.login = async (req, res) => {
       },
     });
   } catch (error) {
+    if (error && (error.name === "RedisUnavailableError" || error.status === 503)) {
+      return res.status(503).json({
+        error: "Authentication service temporarily unavailable. Please try again shortly.",
+      });
+    }
     console.error("Login Error:", error);
     return res.status(500).json({ error: "Internal server error during login." });
   }
@@ -271,9 +287,10 @@ exports.me = async (req, res) => {
   }
 };
 
-// 5. Send verification OTP via ExamHunt email configuration
+// 5. Send verification OTP via ExamHunt email service
 exports.sendOTP = async (req, res) => {
   let issuedEmail = null;
+  let issuedOtp = null;
   try {
     const rawEmail =
       typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
@@ -281,21 +298,22 @@ exports.sendOTP = async (req, res) => {
       return res.status(400).json({ error: "Valid email is required." });
     }
 
-    const transporter = createEmailTransporter();
-    if (!transporter) {
+    if (!isEmailServiceConfigured()) {
       return res.status(503).json({
         error: "Email OTP service is not configured on this server.",
       });
     }
 
-    const challenge = await issueOtpChallenge(rawEmail);
+    const challenge = await issueOtpChallenge(rawEmail, {
+      namespace: OTP_NAMESPACES.AUTH,
+    });
     if (challenge.locked) {
       return res.status(429).json({ error: challenge.error });
     }
     issuedEmail = rawEmail;
+    issuedOtp = challenge.otp;
 
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM || `ExamHunt <${process.env.EMAIL_USER}>`,
+    await sendTransactionalEmail({
       to: rawEmail,
       subject: "ExamHunt Verification Code",
       text: `Your ExamHunt verification code is: ${challenge.otp}. It expires in 5 minutes.`,
@@ -314,9 +332,26 @@ exports.sendOTP = async (req, res) => {
     return res.status(200).json({ message: "Verification code sent to your email." });
   } catch (error) {
     if (issuedEmail) {
-      await revokeOtpChallengeOnly(issuedEmail).catch(() => {});
+      await revokeOtpChallengeOnly(issuedEmail, {
+        namespace: OTP_NAMESPACES.AUTH,
+        expectedOtp: issuedOtp,
+      }).catch(() => {});
     }
-    console.error("Error in sendOTP pipeline:", error?.message || "Unknown SMTP error");
+    if (error instanceof EmailNotConfiguredError) {
+      return res.status(503).json({ error: error.message });
+    }
+    if (error instanceof EmailDeliveryError) {
+      console.error("Error in sendOTP delivery:", error.code || error.message);
+      return res.status(error.status >= 500 ? error.status : 502).json({
+        error: "Failed to deliver verification code. Please try again shortly.",
+      });
+    }
+    if (error?.name === "RedisUnavailableError" || error?.status === 503) {
+      return res.status(503).json({
+        error: "Verification service temporarily unavailable. Please try again shortly.",
+      });
+    }
+    console.error("Error in sendOTP pipeline:", error?.message || "Unknown email error");
     return res.status(500).json({ error: "Failed to send verification code." });
   }
 };
@@ -334,14 +369,207 @@ exports.verifyOTP = async (req, res) => {
       return res.status(400).json({ error: "Email and OTP code are required." });
     }
 
-    const result = await verifyOtpChallenge(rawEmail, otp);
+    const result = await verifyOtpChallenge(rawEmail, otp, {
+      namespace: OTP_NAMESPACES.AUTH,
+    });
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
 
     return res.status(200).json({ message: "OTP verified successfully." });
   } catch (error) {
+    if (error?.name === "RedisUnavailableError" || error?.status === 503) {
+      return res.status(503).json({
+        error: "Verification service temporarily unavailable. Please try again shortly.",
+      });
+    }
     console.error("Verify OTP Error:", error?.message || "OTP verification error");
     return res.status(500).json({ error: "Failed to verify code." });
+  }
+};
+
+const GENERIC_FORGOT_PASSWORD_MESSAGE =
+  "If an account with that email exists, a password reset code has been sent.";
+const FORGOT_PASSWORD_TIMING_FLOOR_MS = 350;
+
+async function padResponseTiming(startedMs, minDurationMs = FORGOT_PASSWORD_TIMING_FLOOR_MS) {
+  const jitterMs = Math.floor(Math.random() * 40);
+  const remaining = minDurationMs + jitterMs - (Date.now() - startedMs);
+  if (remaining > 0) {
+    await new Promise((resolve) => setTimeout(resolve, remaining));
+  }
+}
+
+// 7. Request Password Reset OTP (anti-enumeration status/body/failure/timing + isolated namespace)
+exports.forgotPassword = async (req, res) => {
+  const requestStartedMs = Date.now();
+  let issuedEmail = null;
+  let issuedOtp = null;
+  try {
+    const rawEmail =
+      typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
+      return res.status(400).json({ error: "Valid email is required." });
+    }
+
+    if (!isEmailServiceConfigured()) {
+      return res.status(503).json({
+        error: "Password recovery email service is not configured on this server.",
+      });
+    }
+
+    // Fail closed uniformly before querying user existence if Redis is unavailable in production
+    await redisClient.strictGet(`pwreset_lockout:${rawEmail}`);
+
+    const user = await prisma.user.findUnique({
+      where: { email: rawEmail },
+      select: { id: true, email: true, isActive: true },
+    });
+
+    if (!user || !user.isActive) {
+      await padResponseTiming(requestStartedMs);
+      return res.status(200).json({ message: GENERIC_FORGOT_PASSWORD_MESSAGE });
+    }
+
+    const challenge = await issueOtpChallenge(rawEmail, {
+      namespace: OTP_NAMESPACES.PASSWORD_RESET,
+    });
+    if (challenge.locked) {
+      await padResponseTiming(requestStartedMs);
+      return res.status(200).json({ message: GENERIC_FORGOT_PASSWORD_MESSAGE });
+    }
+
+    const targetEmail = rawEmail;
+    const targetOtp = challenge.otp;
+    issuedEmail = targetEmail;
+    issuedOtp = targetOtp;
+
+    // Decouple provider latency from HTTP response timing so slow providers (>350ms)
+    // cannot be distinguished from nonexistent or locked accounts.
+    const deliveryPromise = sendTransactionalEmail({
+      to: targetEmail,
+      subject: "ExamHunt Password Reset Code",
+      text: `Your ExamHunt password reset code is: ${targetOtp}. It expires in 5 minutes. If you did not request a password reset, please ignore this email.`,
+      html: `
+        <div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #2563eb; margin: 0 0 12px;">ExamHunt Password Reset</h2>
+          <p style="color: #334155; font-size: 14px;">Use the one-time code below to reset your ExamHunt password. It expires in 5 minutes.</p>
+          <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0f172a; background: #f1f5f9; padding: 14px; text-align: center; border-radius: 8px; margin: 18px 0;">
+            ${targetOtp}
+          </div>
+          <p style="color: #64748b; font-size: 12px;">If you did not request a password reset, your account remains safe and you can ignore this email.</p>
+        </div>
+      `,
+    }).catch(async (deliveryErr) => {
+      await revokeOtpChallengeOnly(targetEmail, {
+        namespace: OTP_NAMESPACES.PASSWORD_RESET,
+        expectedOtp: targetOtp,
+      }).catch(() => {});
+      console.error(
+        "Error in forgotPassword delivery:",
+        deliveryErr?.code || deliveryErr?.name || "DELIVERY_ERROR"
+      );
+    });
+
+    await Promise.race([
+      deliveryPromise,
+      new Promise((resolve) => setTimeout(resolve, FORGOT_PASSWORD_TIMING_FLOOR_MS)),
+    ]);
+
+    await padResponseTiming(requestStartedMs);
+    return res.status(200).json({ message: GENERIC_FORGOT_PASSWORD_MESSAGE });
+  } catch (error) {
+    if (issuedEmail) {
+      await revokeOtpChallengeOnly(issuedEmail, {
+        namespace: OTP_NAMESPACES.PASSWORD_RESET,
+        expectedOtp: issuedOtp,
+      }).catch(() => {});
+    }
+    if (error instanceof EmailDeliveryError) {
+      // Mask provider delivery failures on forgot-password so attackers cannot enumerate accounts
+      console.error("Error in forgotPassword delivery:", error.code || error.name);
+      await padResponseTiming(requestStartedMs);
+      return res.status(200).json({ message: GENERIC_FORGOT_PASSWORD_MESSAGE });
+    }
+    if (error instanceof EmailNotConfiguredError) {
+      return res.status(503).json({ error: error.message });
+    }
+    if (error?.name === "RedisUnavailableError" || error?.status === 503) {
+      return res.status(503).json({
+        error: "Password recovery service temporarily unavailable. Please try again shortly.",
+      });
+    }
+    console.error("Forgot Password Error:", error?.message || "Unknown recovery error");
+    return res.status(500).json({ error: "Failed to process password reset request." });
+  }
+};
+
+// 8. Reset Password with Verified OTP & Transaction-Coupled Session Invalidation
+exports.resetPassword = async (req, res) => {
+  try {
+    const rawEmail =
+      typeof req.body.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const otp = typeof req.body.otp === "string" ? req.body.otp.trim() : "";
+    const newPassword = req.body.newPassword;
+
+    if (!rawEmail || rawEmail.length > 254 || !EMAIL_REGEX.test(rawEmail)) {
+      return res.status(400).json({ error: "Valid email is required." });
+    }
+
+    if (!otp || otp.length > 12) {
+      return res.status(400).json({ error: "Valid verification code is required." });
+    }
+
+    const passwordValidationError = validateNewPassword(newPassword);
+    if (passwordValidationError) {
+      return res.status(400).json({ error: passwordValidationError });
+    }
+
+    const verification = await verifyOtpChallenge(rawEmail, otp, {
+      namespace: OTP_NAMESPACES.PASSWORD_RESET,
+    });
+    if (!verification.ok) {
+      return res.status(verification.status).json({ error: verification.error });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email: rawEmail },
+      select: { id: true, isActive: true },
+    });
+
+    if (!user || !user.isActive) {
+      return res.status(400).json({
+        error: "Unable to complete password reset. Please request a new code.",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(newPassword, 12);
+
+    // Increment tokenVersion atomically in PostgreSQL with password update and update Redis cutoff
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: user.id },
+        data: {
+          password: hashedPassword,
+          tokenVersion: { increment: 1 },
+        },
+        select: { id: true, tokenVersion: true },
+      });
+      await redisClient.revokeAllUserTokensBefore(user.id, Date.now());
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    return res.status(200).json({
+      message: "Password has been reset successfully. Please sign in with your new password.",
+    });
+  } catch (error) {
+    if (error?.name === "RedisUnavailableError" || error?.status === 503) {
+      return res.status(503).json({
+        error: "Password recovery service temporarily unavailable. Please try again shortly.",
+      });
+    }
+    console.error("Reset Password Error:", error?.message || "Unknown reset error");
+    return res.status(500).json({ error: "Failed to reset password." });
   }
 };

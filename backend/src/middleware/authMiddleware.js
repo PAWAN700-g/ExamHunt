@@ -41,9 +41,20 @@ async function protect(req, res, next) {
         .json({ error: "Session has been logged out. Please sign in again." });
     }
 
+    const invalidatedBeforeReset = await redisClient.isUserTokenInvalidated(
+      decoded.userId,
+      decoded.tokenIssuedMs,
+      decoded.iat
+    );
+    if (invalidatedBeforeReset) {
+      return res
+        .status(401)
+        .json({ error: "Session invalidated after password reset. Please sign in again." });
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
-      select: { id: true, email: true, role: true, isActive: true },
+      select: { id: true, email: true, role: true, isActive: true, tokenVersion: true },
     });
 
     if (!user) {
@@ -56,6 +67,16 @@ async function protect(req, res, next) {
       return res
         .status(403)
         .json({ error: "This account has been deactivated." });
+    }
+
+    // Strict rollout: reject legacy tokens without tokenVersion and tokens from prior versions
+    if (
+      !Number.isInteger(decoded.tokenVersion) ||
+      decoded.tokenVersion !== user.tokenVersion
+    ) {
+      return res
+        .status(401)
+        .json({ error: "Session invalidated or expired. Please sign in again." });
     }
 
     req.user = {
