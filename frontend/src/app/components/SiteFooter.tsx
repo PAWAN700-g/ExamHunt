@@ -56,15 +56,15 @@ export function SiteFooter() {
             <ul className="space-y-2 text-sm text-slate-400">
               <li>
                 <Link
-                  href="/pages/dashboard/jee-mains?type=mains"
+                  href="/pages/dashboard/exam?slug=jee-mains"
                   className="hover:text-white transition"
                 >
-                  JEE Mains Papers
+                  JEE Mains
                 </Link>
               </li>
               <li>
                 <Link
-                  href="/pages/dashboard/jee-advanced"
+                  href="/pages/dashboard/exam?slug=jee-advanced"
                   className="hover:text-white transition"
                 >
                   JEE Advanced
@@ -72,18 +72,18 @@ export function SiteFooter() {
               </li>
               <li>
                 <Link
-                  href="/pages/dashboard/ssc-cgl"
+                  href="/pages/dashboard/exam?slug=ssc-cgl"
                   className="hover:text-white transition"
                 >
-                  SSC CGL Tier-I
+                  SSC CGL
                 </Link>
               </li>
               <li>
                 <Link
-                  href="/pages/dashboard/ssc-chsl"
+                  href="/pages/dashboard/exam?slug=ssc-gd-constable"
                   className="hover:text-white transition"
                 >
-                  SSC CHSL Speed Run
+                  SSC GD Constable
                 </Link>
               </li>
             </ul>

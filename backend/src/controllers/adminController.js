@@ -1,9 +1,27 @@
 const prisma = require("../lib/prisma");
 const redisClient = require("../config/redis");
+const { slugify } = require("../config/examCatalogSeed");
+const {
+  ImportValidationError,
+  validateSafeUrl,
+  formatCsvRow,
+  validateImportRowsPayload,
+} = require("../lib/securityValidation");
+const {
+  parsePaginationParams,
+  buildPaginationMeta,
+} = require("../lib/pagination");
 
 const VALID_DIFFICULTIES = new Set(["Easy", "Medium", "Hard"]);
 const VALID_TYPES = new Set(["MCQ", "NUMERICAL"]);
 const VALID_STATUSES = new Set(["DRAFT", "PUBLISHED", "ARCHIVED"]);
+const VALID_TEST_TYPES = new Set([
+  "FULL_LENGTH",
+  "SECTIONAL",
+  "SUBJECT_WISE",
+  "CHAPTER_WISE",
+  "PREVIOUS_YEAR",
+]);
 
 async function logAdminAction(req, action, targetType, targetId = null, details = null) {
   try {
@@ -103,7 +121,15 @@ function validateQuestionPayload(raw, defaultMarks = { pos: 4, neg: -1 }) {
   const optionD = String(raw.optionD || "").trim();
   const correctRaw = String(raw.correctOption || "").trim();
   const explanation = raw.explanation ? String(raw.explanation).trim() : null;
-  const imageUrl = raw.imageUrl ? String(raw.imageUrl).trim() : null;
+  const imageCheck = validateSafeUrl(raw.imageUrl, {
+    fieldName: "imageUrl",
+    allowRelativePath: true,
+    maxLength: 500,
+  });
+  if (imageCheck.error) {
+    errors.push(imageCheck.error);
+  }
+  const imageUrl = imageCheck.value ?? null;
 
   const positiveMarks =
     raw.positiveMarks !== undefined && raw.positiveMarks !== ""
@@ -114,11 +140,20 @@ function validateQuestionPayload(raw, defaultMarks = { pos: 4, neg: -1 }) {
       ? Number(raw.negativeMarks)
       : Number(defaultMarks.neg ?? -1);
 
-  if (questionText.length < 5) {
-    errors.push("questionText must be at least 5 characters.");
+  if (questionText.length < 5 || questionText.length > 5000) {
+    errors.push("questionText must be between 5 and 5000 characters.");
   }
-  if (!subject) {
-    errors.push("subject is required.");
+  if (!subject || subject.length > 80) {
+    errors.push("subject is required and must not exceed 80 characters.");
+  }
+  if (topic.length > 120) {
+    errors.push("topic must not exceed 120 characters.");
+  }
+  if (optionA.length > 1000 || optionB.length > 1000 || optionC.length > 1000 || optionD.length > 1000) {
+    errors.push("Each option must not exceed 1000 characters.");
+  }
+  if (explanation && explanation.length > 5000) {
+    errors.push("explanation must not exceed 5000 characters.");
   }
   if (!difficulty) {
     errors.push("difficulty must be Easy, Medium, or Hard.");
@@ -258,25 +293,78 @@ exports.getOverview = async (req, res) => {
 // 2. Examination (Shift) Management
 exports.listExams = async (req, res) => {
   try {
-    const shifts = await prisma.shift.findMany({
-      orderBy: [{ year: "desc" }, { date: "desc" }, { createdAt: "desc" }],
-      include: {
-        exam: { select: { id: true, name: true } },
-        _count: {
-          select: { questions: true, attempts: true },
+    const paging = parsePaginationParams(req.query);
+    if (paging.error) {
+      return res.status(400).json({ error: paging.error });
+    }
+
+    const where = {};
+    if (req.query.status && VALID_STATUSES.has(String(req.query.status).toUpperCase())) {
+      where.status = String(req.query.status).toUpperCase();
+    }
+    if (req.query.examId && String(req.query.examId).trim()) {
+      where.examId = String(req.query.examId).trim();
+    }
+
+    const [total, shifts] = await Promise.all([
+      prisma.shift.count({ where }),
+      prisma.shift.findMany({
+        where,
+        orderBy: [{ year: "desc" }, { date: "desc" }, { createdAt: "desc" }],
+        skip: paging.skip,
+        take: paging.take,
+        select: {
+          id: true,
+          examId: true,
+          name: true,
+          date: true,
+          year: true,
+          session: true,
+          testType: true,
+          subjectId: true,
+          chapterId: true,
+          durationMinutes: true,
+          maxMarks: true,
+          positiveMarks: true,
+          negativeMarks: true,
+          status: true,
+          source: true,
+          createdAt: true,
+          updatedAt: true,
+          exam: {
+            select: {
+              id: true,
+              name: true,
+              displayName: true,
+              slug: true,
+              category: { select: { id: true, name: true, slug: true } },
+            },
+          },
+          examSubject: { select: { id: true, name: true } },
+          examChapter: { select: { id: true, name: true } },
+          _count: {
+            select: { questions: true, attempts: true },
+          },
         },
-      },
-    });
+      }),
+    ]);
 
     return res.json({
       exams: shifts.map((s) => ({
         id: s.id,
         examId: s.examId,
-        category: s.exam?.name || "JEE Main",
+        category: s.exam?.displayName || s.exam?.name || "JEE Main",
+        examSlug: s.exam?.slug || null,
+        categoryName: s.exam?.category?.name || null,
         name: s.name,
         date: s.date,
         year: s.year,
         session: s.session,
+        testType: s.testType,
+        subjectId: s.subjectId || null,
+        subjectName: s.examSubject?.name || null,
+        chapterId: s.chapterId || null,
+        chapterName: s.examChapter?.name || null,
         durationMinutes: s.durationMinutes,
         maxMarks: s.maxMarks,
         positiveMarks: s.positiveMarks,
@@ -288,6 +376,11 @@ exports.listExams = async (req, res) => {
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
       })),
+      pagination: buildPaginationMeta({
+        page: paging.page,
+        limit: paging.limit,
+        total,
+      }),
     });
   } catch (error) {
     console.error("Admin List Exams Error:", error);
@@ -295,8 +388,34 @@ exports.listExams = async (req, res) => {
   }
 };
 
+async function resolveSubjectAndChapter(examId, rawSubjectId, rawChapterId) {
+  let subjectId = rawSubjectId ? String(rawSubjectId).trim() : null;
+  let chapterId = rawChapterId ? String(rawChapterId).trim() : null;
+
+  if (chapterId) {
+    const ch = await prisma.examChapter.findUnique({ where: { id: chapterId } });
+    if (!ch || ch.examId !== examId) {
+      return { error: "Selected chapter does not belong to the chosen examination." };
+    }
+    if (!subjectId) subjectId = ch.subjectId;
+    if (subjectId !== ch.subjectId) {
+      return { error: "Selected chapter does not belong to the selected subject." };
+    }
+  }
+
+  if (subjectId) {
+    const sub = await prisma.examSubject.findUnique({ where: { id: subjectId } });
+    if (!sub || sub.examId !== examId) {
+      return { error: "Selected subject does not belong to the chosen examination." };
+    }
+  }
+
+  return { subjectId, chapterId };
+}
+
 exports.createExam = async (req, res) => {
   try {
+    const examIdInput = req.body.examId ? String(req.body.examId).trim() : "";
     const category = String(req.body.category || "").trim();
     const name = String(req.body.name || "").trim();
     const session = String(req.body.session || "January Attempt").trim();
@@ -308,9 +427,10 @@ exports.createExam = async (req, res) => {
     const negativeMarks = Number(req.body.negativeMarks ?? -1);
     const source = req.body.source ? String(req.body.source).trim() : null;
     const requestedStatus = String(req.body.status || "DRAFT").toUpperCase();
+    const rawTestType = String(req.body.testType || "FULL_LENGTH").trim().toUpperCase();
 
-    if (!category || category.length < 2) {
-      return res.status(400).json({ error: "Examination category is required." });
+    if (!examIdInput && (!category || category.length < 2)) {
+      return res.status(400).json({ error: "Target examination (examId or category) is required." });
     }
     if (!name || name.length < 2) {
       return res.status(400).json({ error: "Shift / paper name is required." });
@@ -330,24 +450,54 @@ exports.createExam = async (req, res) => {
     if (Number.isNaN(positiveMarks) || positiveMarks < 0 || Number.isNaN(negativeMarks) || negativeMarks > 0) {
       return res.status(400).json({ error: "Invalid marking scheme values." });
     }
+    if (!VALID_TEST_TYPES.has(rawTestType)) {
+      return res.status(400).json({
+        error: "testType must be FULL_LENGTH, SECTIONAL, SUBJECT_WISE, CHAPTER_WISE, or PREVIOUS_YEAR.",
+      });
+    }
     if (requestedStatus === "PUBLISHED") {
       return res.status(400).json({
         error: "New examinations must start as DRAFT until questions are added.",
       });
     }
 
-    const exam = await prisma.exam.upsert({
-      where: { name: category },
-      update: {},
-      create: { name: category },
-    });
+    let exam = null;
+    if (examIdInput) {
+      exam = await prisma.exam.findUnique({ where: { id: examIdInput } });
+      if (!exam) {
+        return res.status(404).json({ error: "Selected target examination was not found." });
+      }
+    } else {
+      exam = await prisma.exam.findFirst({
+        where: {
+          OR: [
+            { name: { equals: category, mode: "insensitive" } },
+            { displayName: { equals: category, mode: "insensitive" } },
+          ],
+        },
+      });
+      if (!exam) {
+        exam = await prisma.exam.create({
+          data: {
+            name: category,
+            displayName: category,
+            slug: slugify(category),
+          },
+        });
+      }
+    }
+
+    const subChap = await resolveSubjectAndChapter(exam.id, req.body.subjectId, req.body.chapterId);
+    if (subChap.error) {
+      return res.status(400).json({ error: subChap.error });
+    }
 
     const duplicateShift = await prisma.shift.findFirst({
       where: { examId: exam.id, name },
     });
     if (duplicateShift) {
       return res.status(409).json({
-        error: `A paper named "${name}" already exists under ${category}.`,
+        error: `A paper named "${name}" already exists under ${exam.displayName || exam.name}.`,
       });
     }
 
@@ -358,6 +508,9 @@ exports.createExam = async (req, res) => {
         date: dateInput,
         year,
         session,
+        testType: rawTestType,
+        subjectId: subChap.subjectId,
+        chapterId: subChap.chapterId,
         durationMinutes,
         maxMarks,
         positiveMarks,
@@ -365,25 +518,38 @@ exports.createExam = async (req, res) => {
         status: "DRAFT",
         source,
       },
-      include: { exam: true },
+      include: {
+        exam: { include: { category: { select: { name: true } } } },
+        examSubject: { select: { id: true, name: true } },
+        examChapter: { select: { id: true, name: true } },
+      },
     });
 
     await logAdminAction(req, "CREATE_EXAM", "Shift", shift.id, {
-      category,
+      category: shift.exam.displayName || shift.exam.name,
       name,
       year,
       session,
+      testType: rawTestType,
       status: shift.status,
     });
 
     return res.status(201).json({
-      message: "Examination created as Draft.",
+      message: "Examination paper created as Draft.",
       exam: {
         id: shift.id,
-        category: shift.exam.name,
+        examId: shift.examId,
+        category: shift.exam.displayName || shift.exam.name,
+        examSlug: shift.exam.slug || null,
+        categoryName: shift.exam.category?.name || null,
         name: shift.name,
         year: shift.year,
         session: shift.session,
+        testType: shift.testType,
+        subjectId: shift.subjectId || null,
+        subjectName: shift.examSubject?.name || null,
+        chapterId: shift.chapterId || null,
+        chapterName: shift.examChapter?.name || null,
         date: shift.date,
         durationMinutes: shift.durationMinutes,
         maxMarks: shift.maxMarks,
@@ -418,17 +584,55 @@ exports.updateExam = async (req, res) => {
     const updateData = {};
     let actionName = "UPDATE_EXAM";
 
-    if (req.body.category !== undefined) {
+    let targetExamId = existing.examId;
+    if (req.body.examId) {
+      const targetExam = await prisma.exam.findUnique({ where: { id: String(req.body.examId).trim() } });
+      if (!targetExam) {
+        return res.status(404).json({ error: "Target examination not found." });
+      }
+      targetExamId = targetExam.id;
+      updateData.examId = targetExam.id;
+    } else if (req.body.category !== undefined) {
       const cat = String(req.body.category).trim();
       if (cat.length < 2) {
         return res.status(400).json({ error: "Invalid examination category." });
       }
-      const exam = await prisma.exam.upsert({
-        where: { name: cat },
-        update: {},
-        create: { name: cat },
+      let exam = await prisma.exam.findFirst({
+        where: {
+          OR: [
+            { name: { equals: cat, mode: "insensitive" } },
+            { displayName: { equals: cat, mode: "insensitive" } },
+          ],
+        },
       });
+      if (!exam) {
+        exam = await prisma.exam.create({
+          data: { name: cat, displayName: cat, slug: slugify(cat) },
+        });
+      }
+      targetExamId = exam.id;
       updateData.examId = exam.id;
+    }
+
+    if (req.body.testType !== undefined) {
+      const tt = String(req.body.testType).trim().toUpperCase();
+      if (!VALID_TEST_TYPES.has(tt)) {
+        return res.status(400).json({ error: "Invalid testType value." });
+      }
+      updateData.testType = tt;
+    }
+
+    if (req.body.subjectId !== undefined || req.body.chapterId !== undefined) {
+      const subChap = await resolveSubjectAndChapter(
+        targetExamId,
+        req.body.subjectId,
+        req.body.chapterId
+      );
+      if (subChap.error) {
+        return res.status(400).json({ error: subChap.error });
+      }
+      updateData.subjectId = subChap.subjectId;
+      updateData.chapterId = subChap.chapterId;
     }
 
     if (req.body.name !== undefined) {
@@ -515,7 +719,9 @@ exports.updateExam = async (req, res) => {
       where: { id: shiftId },
       data: updateData,
       include: {
-        exam: true,
+        exam: { include: { category: { select: { name: true } } } },
+        examSubject: { select: { id: true, name: true } },
+        examChapter: { select: { id: true, name: true } },
         _count: { select: { questions: true, attempts: true } },
       },
     });
@@ -529,11 +735,19 @@ exports.updateExam = async (req, res) => {
       message: "Examination updated successfully.",
       exam: {
         id: updated.id,
-        category: updated.exam.name,
+        examId: updated.examId,
+        category: updated.exam.displayName || updated.exam.name,
+        examSlug: updated.exam.slug || null,
+        categoryName: updated.exam.category?.name || null,
         name: updated.name,
         date: updated.date,
         year: updated.year,
         session: updated.session,
+        testType: updated.testType,
+        subjectId: updated.subjectId || null,
+        subjectName: updated.examSubject?.name || null,
+        chapterId: updated.chapterId || null,
+        chapterName: updated.examChapter?.name || null,
         durationMinutes: updated.durationMinutes,
         maxMarks: updated.maxMarks,
         positiveMarks: updated.positiveMarks,
@@ -553,6 +767,11 @@ exports.updateExam = async (req, res) => {
 // 3. Question Bank CRUD
 exports.listQuestions = async (req, res) => {
   try {
+    const paging = parsePaginationParams(req.query);
+    if (paging.error) {
+      return res.status(400).json({ error: paging.error });
+    }
+
     const { search, subject, topic, year, difficulty, shiftId } = req.query;
 
     const where = {};
@@ -575,24 +794,53 @@ exports.listQuestions = async (req, res) => {
       ];
     }
 
-    const questions = await prisma.question.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      take: 200,
-      include: {
-        shift: {
-          select: {
-            id: true,
-            name: true,
-            year: true,
-            status: true,
-            exam: { select: { name: true } },
+    const [total, questions] = await Promise.all([
+      prisma.question.count({ where }),
+      prisma.question.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: paging.skip,
+        take: paging.take,
+        select: {
+          id: true,
+          shiftId: true,
+          subject: true,
+          topic: true,
+          difficulty: true,
+          questionType: true,
+          questionText: true,
+          imageUrl: true,
+          optionA: true,
+          optionB: true,
+          optionC: true,
+          optionD: true,
+          correctOption: true,
+          explanation: true,
+          positiveMarks: true,
+          negativeMarks: true,
+          createdAt: true,
+          updatedAt: true,
+          shift: {
+            select: {
+              id: true,
+              name: true,
+              year: true,
+              status: true,
+              exam: { select: { name: true } },
+            },
           },
         },
-      },
-    });
+      }),
+    ]);
 
-    return res.json({ questions });
+    return res.json({
+      questions,
+      pagination: buildPaginationMeta({
+        page: paging.page,
+        limit: paging.limit,
+        total,
+      }),
+    });
   } catch (error) {
     console.error("Admin List Questions Error:", error);
     return res.status(500).json({ error: "Failed to list questions." });
@@ -722,7 +970,7 @@ exports.deleteQuestion = async (req, res) => {
 
 // 4. Bulk Question Import (CSV / Excel rows)
 exports.downloadImportTemplate = (req, res) => {
-  const headers = [
+  const headers = formatCsvRow([
     "questionText",
     "subject",
     "topic",
@@ -737,10 +985,10 @@ exports.downloadImportTemplate = (req, res) => {
     "positiveMarks",
     "negativeMarks",
     "imageUrl",
-  ].join(",");
+  ]);
 
-  const sampleRow = [
-    '"Sample practice question: What is the SI unit of force?"',
+  const sampleRow = formatCsvRow([
+    "Sample practice question: What is the SI unit of force?",
     "Physics",
     "Laws of Motion",
     "Easy",
@@ -750,11 +998,11 @@ exports.downloadImportTemplate = (req, res) => {
     "Watt",
     "Pascal",
     "B",
-    '"Force equals mass times acceleration (kg*m/s^2), called Newton."',
+    "Force equals mass times acceleration (kg*m/s^2), called Newton.",
     "4",
     "-1",
     "",
-  ].join(",");
+  ]);
 
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader(
@@ -825,16 +1073,12 @@ async function evaluateImportRows(shiftId, rawRows) {
 
 exports.previewQuestionImport = async (req, res) => {
   try {
-    const { shiftId, csvText, rows } = req.body;
-    if (!shiftId) {
+    const { shiftId, csvText, rows, fileName } = req.body;
+    if (!shiftId || typeof shiftId !== "string") {
       return res.status(400).json({ error: "shiftId is required." });
     }
 
-    const parsedRows = Array.isArray(rows)
-      ? rows
-      : typeof csvText === "string"
-      ? parseCsvText(csvText)
-      : [];
+    const parsedRows = validateImportRowsPayload({ csvText, rows, fileName });
 
     if (parsedRows.length === 0) {
       return res.status(400).json({
@@ -855,23 +1099,22 @@ exports.previewQuestionImport = async (req, res) => {
       previewRows: result.previewRows,
     });
   } catch (error) {
-    console.error("Preview Import Error:", error);
+    if (error instanceof ImportValidationError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error("Preview Import Error:", error?.message || "Import parse failure");
     return res.status(500).json({ error: "Failed to parse and validate import file." });
   }
 };
 
 exports.confirmQuestionImport = async (req, res) => {
   try {
-    const { shiftId, csvText, rows } = req.body;
-    if (!shiftId) {
+    const { shiftId, csvText, rows, fileName } = req.body;
+    if (!shiftId || typeof shiftId !== "string") {
       return res.status(400).json({ error: "shiftId is required." });
     }
 
-    const parsedRows = Array.isArray(rows)
-      ? rows
-      : typeof csvText === "string"
-      ? parseCsvText(csvText)
-      : [];
+    const parsedRows = validateImportRowsPayload({ csvText, rows, fileName });
 
     if (parsedRows.length === 0) {
       return res.status(400).json({ error: "No question rows provided." });
@@ -920,7 +1163,10 @@ exports.confirmQuestionImport = async (req, res) => {
       errors: failedRows,
     });
   } catch (error) {
-    console.error("Confirm Import Error:", error);
+    if (error instanceof ImportValidationError) {
+      return res.status(error.status).json({ error: error.message });
+    }
+    console.error("Confirm Import Error:", error?.message || "Import confirm failure");
     return res.status(500).json({ error: "Failed to import questions." });
   }
 };
@@ -928,6 +1174,11 @@ exports.confirmQuestionImport = async (req, res) => {
 // 5. Student & Result Management (sanitized - zero passwords or tokens)
 exports.listStudents = async (req, res) => {
   try {
+    const paging = parsePaginationParams(req.query);
+    if (paging.error) {
+      return res.status(400).json({ error: paging.error });
+    }
+
     const search = req.query.search ? String(req.query.search).trim() : "";
 
     const where = { role: "STUDENT" };
@@ -938,29 +1189,34 @@ exports.listStudents = async (req, res) => {
       ];
     }
 
-    const students = await prisma.user.findMany({
-      where,
-      orderBy: { createdAt: "desc" },
-      select: {
-        id: true,
-        email: true,
-        role: true,
-        isActive: true,
-        createdAt: true,
-        profiles: {
-          select: {
-            fullName: true,
-            targetExam: true,
-            school: true,
-            currentStreak: true,
-            longestStreak: true,
+    const [total, students] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        where,
+        orderBy: { createdAt: "desc" },
+        skip: paging.skip,
+        take: paging.take,
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          isActive: true,
+          createdAt: true,
+          profiles: {
+            select: {
+              fullName: true,
+              targetExam: true,
+              school: true,
+              currentStreak: true,
+              longestStreak: true,
+            },
+          },
+          _count: {
+            select: { testAttempts: { where: { status: "SUBMITTED" } } },
           },
         },
-        _count: {
-          select: { testAttempts: { where: { status: "SUBMITTED" } } },
-        },
-      },
-    });
+      }),
+    ]);
 
     return res.json({
       students: students.map((u) => ({
@@ -976,6 +1232,11 @@ exports.listStudents = async (req, res) => {
         longestStreak: u.profiles?.longestStreak ?? 1,
         submittedAttemptsCount: u._count?.testAttempts || 0,
       })),
+      pagination: buildPaginationMeta({
+        page: paging.page,
+        limit: paging.limit,
+        total,
+      }),
     });
   } catch (error) {
     console.error("Admin List Students Error:", error);
@@ -985,6 +1246,11 @@ exports.listStudents = async (req, res) => {
 
 exports.listResults = async (req, res) => {
   try {
+    const paging = parsePaginationParams(req.query);
+    if (paging.error) {
+      return res.status(400).json({ error: paging.error });
+    }
+
     const { shiftId, examName, dateFrom, dateTo, search } = req.query;
 
     const where = { status: "SUBMITTED" };
@@ -994,9 +1260,18 @@ exports.listResults = async (req, res) => {
     }
     if (dateFrom || dateTo) {
       where.submittedAt = {};
-      if (dateFrom) where.submittedAt.gte = new Date(String(dateFrom));
+      if (dateFrom) {
+        const parsedFrom = new Date(String(dateFrom));
+        if (Number.isNaN(parsedFrom.getTime())) {
+          return res.status(400).json({ error: "Invalid dateFrom format." });
+        }
+        where.submittedAt.gte = parsedFrom;
+      }
       if (dateTo) {
         const end = new Date(String(dateTo));
+        if (Number.isNaN(end.getTime())) {
+          return res.status(400).json({ error: "Invalid dateTo format." });
+        }
         end.setHours(23, 59, 59, 999);
         where.submittedAt.lte = end;
       }
@@ -1011,33 +1286,37 @@ exports.listResults = async (req, res) => {
       };
     }
 
-    const attempts = await prisma.testAttempt.findMany({
-      where,
-      orderBy: { submittedAt: "desc" },
-      take: 200,
-      select: {
-        id: true,
-        score: true,
-        submittedAt: true,
-        answersSaved: true,
-        user: {
-          select: {
-            id: true,
-            email: true,
-            profiles: { select: { fullName: true } },
+    const [total, attempts] = await Promise.all([
+      prisma.testAttempt.count({ where }),
+      prisma.testAttempt.findMany({
+        where,
+        orderBy: { submittedAt: "desc" },
+        skip: paging.skip,
+        take: paging.take,
+        select: {
+          id: true,
+          score: true,
+          submittedAt: true,
+          answersSaved: true,
+          user: {
+            select: {
+              id: true,
+              email: true,
+              profiles: { select: { fullName: true } },
+            },
+          },
+          shift: {
+            select: {
+              id: true,
+              name: true,
+              year: true,
+              maxMarks: true,
+              exam: { select: { name: true } },
+            },
           },
         },
-        shift: {
-          select: {
-            id: true,
-            name: true,
-            year: true,
-            maxMarks: true,
-            exam: { select: { name: true } },
-          },
-        },
-      },
-    });
+      }),
+    ]);
 
     return res.json({
       results: attempts.map((a) => {
@@ -1060,6 +1339,11 @@ exports.listResults = async (req, res) => {
           submittedAt: a.submittedAt,
         };
       }),
+      pagination: buildPaginationMeta({
+        page: paging.page,
+        limit: paging.limit,
+        total,
+      }),
     });
   } catch (error) {
     console.error("Admin List Results Error:", error);
@@ -1070,11 +1354,37 @@ exports.listResults = async (req, res) => {
 // 6. Audit Logs & System Settings
 exports.getAuditLogs = async (req, res) => {
   try {
-    const logs = await prisma.adminAuditLog.findMany({
-      orderBy: { createdAt: "desc" },
-      take: 100,
+    const paging = parsePaginationParams(req.query);
+    if (paging.error) {
+      return res.status(400).json({ error: paging.error });
+    }
+
+    const [total, logs] = await Promise.all([
+      prisma.adminAuditLog.count(),
+      prisma.adminAuditLog.findMany({
+        orderBy: { createdAt: "desc" },
+        skip: paging.skip,
+        take: paging.take,
+        select: {
+          id: true,
+          adminId: true,
+          adminEmail: true,
+          action: true,
+          targetType: true,
+          targetId: true,
+          details: true,
+          createdAt: true,
+        },
+      }),
+    ]);
+    return res.json({
+      logs,
+      pagination: buildPaginationMeta({
+        page: paging.page,
+        limit: paging.limit,
+        total,
+      }),
     });
-    return res.json({ logs });
   } catch (error) {
     console.error("Admin Audit Logs Error:", error);
     return res.status(500).json({ error: "Failed to load audit logs." });
@@ -1083,15 +1393,16 @@ exports.getAuditLogs = async (req, res) => {
 
 exports.getSettings = async (req, res) => {
   try {
-    let redisStatus = "In-Memory Fallback";
-    try {
-      await redisClient.set("health:ping", "1", "EX", 10);
-      if (process.env.REDIS_URL && !process.env.REDIS_URL.includes("127.0.0.1")) {
-        redisStatus = "Configured External Redis";
-      }
-    } catch {
-      redisStatus = "In-Memory Fallback";
-    }
+    const rawRedisStatus =
+      typeof redisClient.getRedisStatus === "function"
+        ? redisClient.getRedisStatus()
+        : "in-memory-fallback";
+    const redisStatus =
+      rawRedisStatus === "redis-connected"
+        ? "Connected (Redis)"
+        : rawRedisStatus === "redis-unavailable"
+        ? "Unavailable (Fail-Closed)"
+        : "In-Memory Fallback (Dev Only)";
 
     return res.json({
       settings: {
@@ -1108,5 +1419,456 @@ exports.getSettings = async (req, res) => {
   } catch (error) {
     console.error("Admin Settings Error:", error);
     return res.status(500).json({ error: "Failed to load settings." });
+  }
+};
+
+// 7. Multi-Exam Categories, Exam Catalogue, Subjects & Chapters Management
+exports.listCategories = async (req, res) => {
+  try {
+    const categories = await prisma.examCategory.findMany({
+      orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+      include: {
+        _count: { select: { exams: true } },
+      },
+    });
+    return res.json({
+      categories: categories.map((c) => ({
+        ...c,
+        examCount: c._count?.exams || 0,
+      })),
+    });
+  } catch (error) {
+    console.error("Admin List Categories Error:", error);
+    return res.status(500).json({ error: "Failed to load exam categories." });
+  }
+};
+
+exports.createCategory = async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim();
+    const description = req.body.description ? String(req.body.description).trim() : null;
+    const orderIndex = parseInt(req.body.orderIndex ?? 0, 10) || 0;
+    const slug = req.body.slug ? slugify(req.body.slug) : slugify(name);
+
+    if (name.length < 2 || !slug) {
+      return res.status(400).json({ error: "Category name must be at least 2 characters." });
+    }
+
+    const existing = await prisma.examCategory.findFirst({
+      where: {
+        OR: [{ name: { equals: name, mode: "insensitive" } }, { slug }],
+      },
+    });
+    if (existing) {
+      return res.status(409).json({ error: `Category "${name}" already exists.` });
+    }
+
+    const category = await prisma.examCategory.create({
+      data: { name, slug, description, orderIndex, isActive: true },
+    });
+
+    await logAdminAction(req, "CREATE_CATEGORY", "ExamCategory", category.id, {
+      name: category.name,
+      slug: category.slug,
+    });
+
+    return res.status(201).json({ message: "Exam category created.", category });
+  } catch (error) {
+    console.error("Admin Create Category Error:", error);
+    return res.status(500).json({ error: "Failed to create category." });
+  }
+};
+
+exports.updateCategory = async (req, res) => {
+  try {
+    const { categoryId } = req.params;
+    const existing = await prisma.examCategory.findUnique({ where: { id: categoryId } });
+    if (!existing) {
+      return res.status(404).json({ error: "Category not found." });
+    }
+
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) {
+        return res.status(400).json({ error: "Category name must be at least 2 characters." });
+      }
+      data.name = name;
+    }
+    if (req.body.description !== undefined) {
+      data.description = req.body.description ? String(req.body.description).trim() : null;
+    }
+    if (req.body.orderIndex !== undefined) {
+      data.orderIndex = parseInt(req.body.orderIndex, 10) || 0;
+    }
+    if (req.body.isActive !== undefined) {
+      data.isActive = Boolean(req.body.isActive);
+    }
+
+    const category = await prisma.examCategory.update({
+      where: { id: categoryId },
+      data,
+    });
+
+    await logAdminAction(req, "UPDATE_CATEGORY", "ExamCategory", category.id, {
+      name: category.name,
+      isActive: category.isActive,
+    });
+
+    return res.json({ message: "Category updated.", category });
+  } catch (error) {
+    console.error("Admin Update Category Error:", error);
+    return res.status(500).json({ error: "Failed to update category." });
+  }
+};
+
+exports.listCatalogExams = async (req, res) => {
+  try {
+    const exams = await prisma.exam.findMany({
+      orderBy: [{ category: { orderIndex: "asc" } }, { orderIndex: "asc" }, { name: "asc" }],
+      include: {
+        category: { select: { id: true, name: true, slug: true, isActive: true } },
+        subjects: {
+          orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+          include: {
+            chapters: {
+              orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+            },
+          },
+        },
+        _count: { select: { shifts: true } },
+      },
+    });
+
+    return res.json({
+      catalogExams: exams.map((e) => ({
+        id: e.id,
+        name: e.name,
+        displayName: e.displayName || e.name,
+        slug: e.slug || slugify(e.name),
+        categoryId: e.categoryId,
+        categoryName: e.category?.name || "Uncategorized",
+        description: e.description || "",
+        isActive: e.isActive,
+        defaultDurationMinutes: e.defaultDurationMinutes,
+        defaultPositiveMarks: e.defaultPositiveMarks,
+        defaultNegativeMarks: e.defaultNegativeMarks,
+        orderIndex: e.orderIndex,
+        paperCount: e._count?.shifts || 0,
+        subjects: e.subjects,
+      })),
+    });
+  } catch (error) {
+    console.error("Admin List Catalog Exams Error:", error);
+    return res.status(500).json({ error: "Failed to load exam catalogue." });
+  }
+};
+
+exports.createCatalogExam = async (req, res) => {
+  try {
+    const name = String(req.body.name || "").trim();
+    const displayName = String(req.body.displayName || name).trim();
+    const categoryId = String(req.body.categoryId || "").trim();
+    const description = req.body.description ? String(req.body.description).trim() : null;
+    const defaultDurationMinutes = parseInt(req.body.defaultDurationMinutes ?? 60, 10);
+    const defaultPositiveMarks = Number(req.body.defaultPositiveMarks ?? 4);
+    const defaultNegativeMarks = Number(req.body.defaultNegativeMarks ?? -1);
+    const isActive = req.body.isActive !== undefined ? Boolean(req.body.isActive) : true;
+    const slug = req.body.slug ? slugify(req.body.slug) : slugify(displayName || name);
+
+    if (name.length < 2 || !slug) {
+      return res.status(400).json({ error: "Exam name must be at least 2 characters." });
+    }
+    if (!categoryId) {
+      return res.status(400).json({ error: "Category assignment (categoryId) is required." });
+    }
+    const cat = await prisma.examCategory.findUnique({ where: { id: categoryId } });
+    if (!cat) {
+      return res.status(404).json({ error: "Assigned category not found." });
+    }
+    if (Number.isNaN(defaultDurationMinutes) || defaultDurationMinutes < 5 || defaultDurationMinutes > 360) {
+      return res.status(400).json({ error: "Default duration must be 5 to 360 minutes." });
+    }
+    if (Number.isNaN(defaultPositiveMarks) || defaultPositiveMarks < 0 || Number.isNaN(defaultNegativeMarks) || defaultNegativeMarks > 0) {
+      return res.status(400).json({ error: "Invalid default marking values." });
+    }
+
+    const duplicate = await prisma.exam.findFirst({
+      where: {
+        OR: [{ name: { equals: name, mode: "insensitive" } }, { slug }],
+      },
+    });
+    if (duplicate) {
+      return res.status(409).json({
+        error: `An exam with name "${duplicate.name}" or slug "${slug}" already exists.`,
+      });
+    }
+
+    const created = await prisma.exam.create({
+      data: {
+        name,
+        displayName,
+        slug,
+        categoryId,
+        description,
+        isActive,
+        defaultDurationMinutes,
+        defaultPositiveMarks,
+        defaultNegativeMarks,
+      },
+      include: {
+        category: { select: { id: true, name: true, slug: true } },
+        subjects: true,
+      },
+    });
+
+    await logAdminAction(req, "CREATE_CATALOG_EXAM", "Exam", created.id, {
+      name: created.name,
+      slug: created.slug,
+      category: cat.name,
+    });
+
+    return res.status(201).json({
+      message: "Exam added to catalogue.",
+      catalogExam: {
+        ...created,
+        categoryName: created.category?.name || cat.name,
+        paperCount: 0,
+      },
+    });
+  } catch (error) {
+    console.error("Admin Create Catalog Exam Error:", error);
+    return res.status(500).json({ error: "Failed to create exam in catalogue." });
+  }
+};
+
+exports.updateCatalogExam = async (req, res) => {
+  try {
+    const { examId } = req.params;
+    const existing = await prisma.exam.findUnique({ where: { id: examId } });
+    if (!existing) {
+      return res.status(404).json({ error: "Exam not found." });
+    }
+
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) {
+        return res.status(400).json({ error: "Exam name must be at least 2 characters." });
+      }
+      const dup = await prisma.exam.findFirst({
+        where: { name: { equals: name, mode: "insensitive" }, NOT: { id: examId } },
+      });
+      if (dup) {
+        return res.status(409).json({ error: `Another exam named "${name}" already exists.` });
+      }
+      data.name = name;
+    }
+    if (req.body.displayName !== undefined) {
+      data.displayName = String(req.body.displayName).trim() || existing.name;
+    }
+    if (req.body.categoryId !== undefined) {
+      const cat = await prisma.examCategory.findUnique({ where: { id: String(req.body.categoryId) } });
+      if (!cat) {
+        return res.status(404).json({ error: "Category not found." });
+      }
+      data.categoryId = cat.id;
+    }
+    if (req.body.description !== undefined) {
+      data.description = req.body.description ? String(req.body.description).trim() : null;
+    }
+    if (req.body.defaultDurationMinutes !== undefined) {
+      const d = parseInt(req.body.defaultDurationMinutes, 10);
+      if (Number.isNaN(d) || d < 5 || d > 360) {
+        return res.status(400).json({ error: "Default duration must be 5 to 360 minutes." });
+      }
+      data.defaultDurationMinutes = d;
+    }
+    if (req.body.defaultPositiveMarks !== undefined) {
+      const pm = Number(req.body.defaultPositiveMarks);
+      if (Number.isNaN(pm) || pm < 0) return res.status(400).json({ error: "Invalid positive marks." });
+      data.defaultPositiveMarks = pm;
+    }
+    if (req.body.defaultNegativeMarks !== undefined) {
+      const nm = Number(req.body.defaultNegativeMarks);
+      if (Number.isNaN(nm) || nm > 0) return res.status(400).json({ error: "Invalid negative marks." });
+      data.defaultNegativeMarks = nm;
+    }
+    if (req.body.isActive !== undefined) {
+      data.isActive = Boolean(req.body.isActive);
+    }
+
+    const updated = await prisma.exam.update({
+      where: { id: examId },
+      data,
+      include: {
+        category: { select: { id: true, name: true, slug: true } },
+        subjects: { include: { chapters: true } },
+        _count: { select: { shifts: true } },
+      },
+    });
+
+    await logAdminAction(req, "UPDATE_CATALOG_EXAM", "Exam", updated.id, {
+      name: updated.name,
+      isActive: updated.isActive,
+      categoryId: updated.categoryId,
+    });
+
+    return res.json({
+      message: "Exam updated successfully.",
+      catalogExam: {
+        ...updated,
+        categoryName: updated.category?.name || "Uncategorized",
+        paperCount: updated._count?.shifts || 0,
+      },
+    });
+  } catch (error) {
+    console.error("Admin Update Catalog Exam Error:", error);
+    return res.status(500).json({ error: "Failed to update exam." });
+  }
+};
+
+exports.createExamSubject = async (req, res) => {
+  try {
+    const { examId } = req.params;
+    const name = String(req.body.name || "").trim();
+    const orderIndex = parseInt(req.body.orderIndex ?? 0, 10) || 0;
+
+    if (name.length < 2) {
+      return res.status(400).json({ error: "Subject name must be at least 2 characters." });
+    }
+    const exam = await prisma.exam.findUnique({ where: { id: examId } });
+    if (!exam) {
+      return res.status(404).json({ error: "Exam not found." });
+    }
+    const dup = await prisma.examSubject.findFirst({
+      where: { examId, name: { equals: name, mode: "insensitive" } },
+    });
+    if (dup) {
+      return res.status(409).json({ error: `Subject "${name}" already exists for this exam.` });
+    }
+
+    const subject = await prisma.examSubject.create({
+      data: { examId, name, orderIndex, isActive: true },
+      include: { chapters: true },
+    });
+
+    await logAdminAction(req, "CREATE_SUBJECT", "ExamSubject", subject.id, { examId, name });
+    return res.status(201).json({ message: "Subject added.", subject });
+  } catch (error) {
+    console.error("Create Subject Error:", error);
+    return res.status(500).json({ error: "Failed to add subject." });
+  }
+};
+
+exports.updateExamSubject = async (req, res) => {
+  try {
+    const { subjectId } = req.params;
+    const existing = await prisma.examSubject.findUnique({ where: { id: subjectId } });
+    if (!existing) return res.status(404).json({ error: "Subject not found." });
+
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) return res.status(400).json({ error: "Invalid subject name." });
+      data.name = name;
+    }
+    if (req.body.isActive !== undefined) data.isActive = Boolean(req.body.isActive);
+
+    const subject = await prisma.examSubject.update({
+      where: { id: subjectId },
+      data,
+      include: { chapters: true },
+    });
+
+    await logAdminAction(req, "UPDATE_SUBJECT", "ExamSubject", subject.id, data);
+    return res.json({ message: "Subject updated.", subject });
+  } catch (error) {
+    console.error("Update Subject Error:", error);
+    return res.status(500).json({ error: "Failed to update subject." });
+  }
+};
+
+exports.deleteExamSubject = async (req, res) => {
+  try {
+    const { subjectId } = req.params;
+    const existing = await prisma.examSubject.findUnique({ where: { id: subjectId } });
+    if (!existing) return res.status(404).json({ error: "Subject not found." });
+
+    await prisma.examSubject.delete({ where: { id: subjectId } });
+    await logAdminAction(req, "DELETE_SUBJECT", "ExamSubject", subjectId, { name: existing.name });
+    return res.json({ message: "Subject removed." });
+  } catch (error) {
+    console.error("Delete Subject Error:", error);
+    return res.status(500).json({ error: "Failed to delete subject." });
+  }
+};
+
+exports.createExamChapter = async (req, res) => {
+  try {
+    const { subjectId } = req.params;
+    const name = String(req.body.name || "").trim();
+    const orderIndex = parseInt(req.body.orderIndex ?? 0, 10) || 0;
+
+    if (name.length < 2) {
+      return res.status(400).json({ error: "Chapter name must be at least 2 characters." });
+    }
+    const subject = await prisma.examSubject.findUnique({ where: { id: subjectId } });
+    if (!subject) return res.status(404).json({ error: "Subject not found." });
+
+    const dup = await prisma.examChapter.findFirst({
+      where: { subjectId, name: { equals: name, mode: "insensitive" } },
+    });
+    if (dup) {
+      return res.status(409).json({ error: `Chapter "${name}" already exists in this subject.` });
+    }
+
+    const chapter = await prisma.examChapter.create({
+      data: { examId: subject.examId, subjectId, name, orderIndex, isActive: true },
+    });
+
+    await logAdminAction(req, "CREATE_CHAPTER", "ExamChapter", chapter.id, { subjectId, name });
+    return res.status(201).json({ message: "Chapter added.", chapter });
+  } catch (error) {
+    console.error("Create Chapter Error:", error);
+    return res.status(500).json({ error: "Failed to add chapter." });
+  }
+};
+
+exports.updateExamChapter = async (req, res) => {
+  try {
+    const { chapterId } = req.params;
+    const existing = await prisma.examChapter.findUnique({ where: { id: chapterId } });
+    if (!existing) return res.status(404).json({ error: "Chapter not found." });
+
+    const data = {};
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (name.length < 2) return res.status(400).json({ error: "Invalid chapter name." });
+      data.name = name;
+    }
+    if (req.body.isActive !== undefined) data.isActive = Boolean(req.body.isActive);
+
+    const chapter = await prisma.examChapter.update({ where: { id: chapterId }, data });
+    await logAdminAction(req, "UPDATE_CHAPTER", "ExamChapter", chapter.id, data);
+    return res.json({ message: "Chapter updated.", chapter });
+  } catch (error) {
+    console.error("Update Chapter Error:", error);
+    return res.status(500).json({ error: "Failed to update chapter." });
+  }
+};
+
+exports.deleteExamChapter = async (req, res) => {
+  try {
+    const { chapterId } = req.params;
+    const existing = await prisma.examChapter.findUnique({ where: { id: chapterId } });
+    if (!existing) return res.status(404).json({ error: "Chapter not found." });
+
+    await prisma.examChapter.delete({ where: { id: chapterId } });
+    await logAdminAction(req, "DELETE_CHAPTER", "ExamChapter", chapterId, { name: existing.name });
+    return res.json({ message: "Chapter removed." });
+  } catch (error) {
+    console.error("Delete Chapter Error:", error);
+    return res.status(500).json({ error: "Failed to delete chapter." });
   }
 };

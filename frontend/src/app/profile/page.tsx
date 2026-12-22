@@ -11,13 +11,16 @@ import {
   type PerformanceSummary,
   type TestAttemptItem,
 } from "../../lib/profileApi";
-import { getAuthToken, logoutUser } from "../../lib/apiClient";
+import { getAuthToken, getSafeImageSrc, logoutUser } from "../../lib/apiClient";
+import { PaginationControls } from "../components/PaginationControls";
 
 export default function ProfilePage() {
   const router = useRouter();
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [performance, setPerformance] = useState<PerformanceSummary | null>(null);
+  const [attemptsPage, setAttemptsPage] = useState(1);
+  const [perfLoading, setPerfLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -74,7 +77,10 @@ export default function ProfilePage() {
       return;
     }
 
-    Promise.all([fetchProfile(), fetchTestPerformance()])
+    Promise.all([
+      fetchProfile(),
+      fetchTestPerformance({ page: 1, limit: 20, sort: "desc" }),
+    ])
       .then(([profData, perfData]) => {
         setProfile(profData);
         setPerformance(perfData);
@@ -91,6 +97,7 @@ export default function ProfilePage() {
           router.push("/login");
           return;
         }
+        setError(err instanceof Error ? err.message : "Failed to load profile records.");
         setProfile({
           id: "",
           email: localStorage.getItem("userEmail") || "",
@@ -103,6 +110,35 @@ export default function ProfilePage() {
       })
       .finally(() => setLoading(false));
   }, [router]);
+
+  const loadPerformancePage = async (nextPage: number, examFilter: string) => {
+    setPerfLoading(true);
+    setError("");
+    try {
+      const perfData = await fetchTestPerformance({
+        page: nextPage,
+        limit: 20,
+        sort: "desc",
+        exam: examFilter,
+      });
+      setPerformance(perfData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load test attempts.");
+    } finally {
+      setPerfLoading(false);
+    }
+  };
+
+  const handleAttemptsPageChange = async (nextPage: number) => {
+    setAttemptsPage(nextPage);
+    await loadPerformancePage(nextPage, selectedFilterExam);
+  };
+
+  const handleExamFilterChange = async (examTab: string) => {
+    setSelectedFilterExam(examTab);
+    setAttemptsPage(1);
+    await loadPerformancePage(1, examTab);
+  };
 
   const handleLogout = async () => {
     await logoutUser();
@@ -137,86 +173,59 @@ export default function ProfilePage() {
 
     const normBase = baseTabs.map((t) => t.toLowerCase().replace(/s$/, "").trim());
 
+    const addCandidate = (rawName?: string) => {
+      const name = rawName?.trim();
+      if (!name) return;
+      const norm = name.toLowerCase().replace(/s$/, "").trim();
+      if (
+        !normBase.includes(norm) &&
+        !extraExams.some((e) => e.toLowerCase().replace(/s$/, "").trim() === norm)
+      ) {
+        extraExams.push(name);
+      }
+    };
+
+    if (performance?.availableExams) {
+      performance.availableExams.forEach((name) => addCandidate(name));
+    }
+
     if (performance?.attempts) {
-      performance.attempts.forEach((item) => {
-        const name = item.examName?.trim();
-        if (!name) return;
-        const norm = name.toLowerCase().replace(/s$/, "").trim();
-        if (
-          !normBase.includes(norm) &&
-          !extraExams.some((e) => e.toLowerCase().replace(/s$/, "").trim() === norm)
-        ) {
-          extraExams.push(name);
-        }
-      });
+      performance.attempts.forEach((item) => addCandidate(item.examName));
     }
 
     if (performance?.highestScoresByExam) {
-      Object.keys(performance.highestScoresByExam).forEach((key) => {
-        const name = key.trim();
-        if (!name) return;
-        const norm = name.toLowerCase().replace(/s$/, "").trim();
-        if (
-          !normBase.includes(norm) &&
-          !extraExams.some((e) => e.toLowerCase().replace(/s$/, "").trim() === norm)
-        ) {
-          extraExams.push(name);
-        }
-      });
+      Object.keys(performance.highestScoresByExam).forEach((key) => addCandidate(key));
     }
 
     return [...baseTabs, ...extraExams];
   }, [performance]);
 
-  // Filter attempts strictly by selected exam
+  // Attempts for the current server-filtered & paginated view
   const filteredAttempts = React.useMemo(() => {
-    if (!performance?.attempts) return [];
-
-    if (selectedFilterExam === "All") {
-      return performance.attempts;
-    }
-
-    const selectedExam = normalizeExamName(selectedFilterExam);
-
-    return performance.attempts.filter((item) => {
-      return normalizeExamName(item.examName) === selectedExam;
-    });
-  }, [performance, selectedFilterExam]);
+    return performance?.attempts || [];
+  }, [performance]);
 
   // Calculate highest score & max marks in filtered view
   const highestScoreInFilter = React.useMemo(() => {
+    if (performance?.overallMaxScore !== undefined) return performance.overallMaxScore;
     if (filteredAttempts.length === 0) return 0;
     return Math.max(...filteredAttempts.map((item) => item.score));
-  }, [filteredAttempts]);
+  }, [performance, filteredAttempts]);
 
   const maxMarksInFilter = React.useMemo(() => {
-    if (filteredAttempts.length === 0) return 300;
-    return Math.max(...filteredAttempts.map((item) => item.maxMarks || 300));
-  }, [filteredAttempts]);
+    const attemptMaxes = filteredAttempts.map((item) => item.maxMarks || 300);
+    const recordMaxes = Object.values(performance?.highestScoresByExam || {}).map(
+      (r) => r.maxMarks || 0
+    );
+    const allMaxes = [...attemptMaxes, ...recordMaxes].filter((n) => n > 0);
+    return allMaxes.length > 0 ? Math.max(...allMaxes) : 300;
+  }, [performance, filteredAttempts]);
 
-  // Summary Metrics per Filter tab selection
-  const cardMaxScore = selectedFilterExam === "All"
-    ? (performance?.overallMaxScore || 0)
-    : highestScoreInFilter;
-
-  const cardMaxMarks = selectedFilterExam === "All"
-    ? (performance?.attempts && performance.attempts.length > 0
-      ? Math.max(...performance.attempts.map((a) => a.maxMarks || 300))
-      : 300)
-    : maxMarksInFilter;
-
-  const cardTotalTests = selectedFilterExam === "All"
-    ? (performance?.totalTestsTaken || 0)
-    : filteredAttempts.length;
-
-  const cardAverageAccuracy = React.useMemo(() => {
-    if (selectedFilterExam === "All") {
-      return performance?.averagePercentage || 0;
-    }
-    if (filteredAttempts.length === 0) return 0;
-    const totalPct = filteredAttempts.reduce((sum, item) => sum + item.percentage, 0);
-    return parseFloat((totalPct / filteredAttempts.length).toFixed(1));
-  }, [performance, selectedFilterExam, filteredAttempts]);
+  // Summary Metrics from server-filtered performance payload
+  const cardMaxScore = performance?.overallMaxScore || highestScoreInFilter;
+  const cardMaxMarks = maxMarksInFilter;
+  const cardTotalTests = performance?.totalTestsTaken ?? filteredAttempts.length;
+  const cardAverageAccuracy = performance?.averagePercentage ?? 0;
 
   // Helper to find peak score for any target/selected exam name
   const getExamPeakScore = (examName: string) => {
@@ -278,9 +287,9 @@ export default function ProfilePage() {
 
             {/* Avatar */}
             <div className="relative mx-auto h-24 w-24">
-              {profile?.avatarUrl ? (
+              {getSafeImageSrc(profile?.avatarUrl, false) ? (
                 <img
-                  src={profile.avatarUrl}
+                  src={getSafeImageSrc(profile?.avatarUrl, false)!}
                   alt="Profile avatar"
                   className="h-24 w-24 rounded-full object-cover ring-4 ring-white shadow-lg"
                 />
@@ -664,8 +673,8 @@ export default function ProfilePage() {
                     {dynamicFilterTabs.map((tab) => (
                       <button
                         key={tab}
-                        onClick={() => setSelectedFilterExam(tab)}
-                        className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition ${selectedFilterExam === tab
+                        onClick={() => handleExamFilterChange(tab)}
+                        className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${selectedFilterExam === tab
                             ? "bg-white text-blue-600 shadow-sm"
                             : "text-slate-600 hover:text-slate-900"
                           }`}
@@ -797,8 +806,8 @@ export default function ProfilePage() {
                           </p>
 
                           <p className="mt-0.5 text-[11px] text-slate-400">
-                            {filteredAttempts.length} test
-                            {filteredAttempts.length !== 1 ? "s" : ""} recorded
+                            {cardTotalTests} test
+                            {cardTotalTests !== 1 ? "s" : ""} recorded
                           </p>
                         </div>
 
@@ -1101,8 +1110,9 @@ export default function ProfilePage() {
                       </p>
 
                       <p className="mx-auto max-w-sm text-xs text-slate-500">
-                        Attend a {selectedFilterExam} test from the workspace to
-                        start tracking your performance here.
+                        {selectedFilterExam === "All"
+                          ? "Attend any mock test from the workspace to start tracking your performance here."
+                          : `Attend a ${selectedFilterExam} test from the workspace to start tracking your performance here.`}
                       </p>
                     </div>
                   )}
@@ -1111,7 +1121,7 @@ export default function ProfilePage() {
                   <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
                     <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
                       <h4 className="font-bold text-slate-900 text-sm">
-                        Test Attendance History ({filteredAttempts.length})
+                        Test Attendance History ({performance?.pagination?.total ?? filteredAttempts.length})
                       </h4>
                       <button
                         onClick={() => router.push("/pages/dashboard/jee-mains")}
@@ -1186,6 +1196,13 @@ export default function ProfilePage() {
                       </div>
                     )}
                   </div>
+
+                  <PaginationControls
+                    pagination={performance?.pagination}
+                    loading={perfLoading}
+                    onPageChange={handleAttemptsPageChange}
+                    itemLabel="attempts"
+                  />
 
                 </div>
 

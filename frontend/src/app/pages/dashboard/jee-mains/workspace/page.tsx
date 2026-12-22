@@ -2,7 +2,14 @@
 
 import React, { useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
+import { Bookmark, BookmarkCheck } from "lucide-react";
 import { getApiBaseUrl } from "../../../../../lib/apiConfig";
+import { getSafeImageSrc } from "../../../../../lib/apiClient";
+import {
+  bookmarkQuestion,
+  fetchSavedQuestions,
+  unbookmarkQuestion,
+} from "../../../../../lib/studentApi";
 import { useTest } from "../../../../context/TestContext";
 import { LatexRenderer } from "../../../../components/LatexRenderer";
 
@@ -10,8 +17,12 @@ function TestWorkspacePageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const shiftId = searchParams.get("shiftId") || "";
-  const name = searchParams.get("name") || "JEE Main Paper";
+  const name = searchParams.get("name") || "ExamHunt Paper";
   const year = parseInt(searchParams.get("year") || "2026", 10);
+  const returnToParam = searchParams.get("returnTo") || "";
+  const safeReturnTo = returnToParam.startsWith("/pages/dashboard")
+    ? returnToParam
+    : "";
 
   const {
     questions,
@@ -65,6 +76,42 @@ function TestWorkspacePageContent() {
     "checking" | "clean" | "warning"
   >("checking");
   const [detectedExts, setDetectedExts] = useState<string[]>([]);
+  const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [bookmarkBusy, setBookmarkBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    fetchSavedQuestions()
+      .then((res) => {
+        const map: Record<string, boolean> = {};
+        (res.savedQuestionIds || []).forEach((id) => {
+          map[id] = true;
+        });
+        setSavedIds(map);
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleToggleQuestionBookmark = async (questionId: string) => {
+    if (bookmarkBusy) return;
+    setBookmarkBusy(true);
+    try {
+      if (savedIds[questionId]) {
+        await unbookmarkQuestion(questionId);
+        setSavedIds((prev) => {
+          const next = { ...prev };
+          delete next[questionId];
+          return next;
+        });
+      } else {
+        await bookmarkQuestion(questionId);
+        setSavedIds((prev) => ({ ...prev, [questionId]: true }));
+      }
+    } catch (err) {
+      console.warn("Bookmark toggle error:", err);
+    } finally {
+      setBookmarkBusy(false);
+    }
+  };
 
   const autoSubmittedRef = useRef<boolean>(false);
 
@@ -83,13 +130,15 @@ function TestWorkspacePageContent() {
         await document.exitFullscreen().catch(() => {});
       }
       if (resData?.attemptId) {
-        router.push(
-          `/pages/dashboard/jee-mains/result?attemptId=${encodeURIComponent(
-            resData.attemptId
-          )}`
-        );
+        const resultParams = new URLSearchParams({
+          attemptId: resData.attemptId,
+        });
+        if (safeReturnTo) {
+          resultParams.set("returnTo", safeReturnTo);
+        }
+        router.push(`/pages/dashboard/jee-mains/result?${resultParams.toString()}`);
       } else {
-        router.push("/pages/dashboard/jee-mains?type=mains");
+        router.push(safeReturnTo || "/pages/dashboard/jee-mains?type=mains");
       }
     } catch (err: any) {
       console.error("Failed to submit exam:", err);
@@ -717,7 +766,24 @@ function TestWorkspacePageContent() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center space-x-3 text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                    <button
+                      type="button"
+                      disabled={bookmarkBusy}
+                      onClick={() => handleToggleQuestionBookmark(activeQuestion.id)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                        savedIds[activeQuestion.id]
+                          ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                          : "border-slate-700 bg-slate-800/60 text-slate-300 hover:border-indigo-500/40 hover:text-white"
+                      }`}
+                    >
+                      {savedIds[activeQuestion.id] ? (
+                        <BookmarkCheck className="h-3.5 w-3.5" />
+                      ) : (
+                        <Bookmark className="h-3.5 w-3.5" />
+                      )}
+                      <span>{savedIds[activeQuestion.id] ? "Saved" : "Bookmark"}</span>
+                    </button>
                     <span>
                       Marks:{" "}
                       <strong className="text-emerald-400">
@@ -742,20 +808,25 @@ function TestWorkspacePageContent() {
                   <LatexRenderer text={activeQuestion.questionText} />
                 </div>
 
-                {activeQuestion.imageUrl && (
-                  <div className="mt-4 border border-slate-800 rounded-lg p-4 bg-slate-950 flex justify-center">
-                    <img
-                      src={
-                        activeQuestion.imageUrl.startsWith("http") ||
-                        activeQuestion.imageUrl.startsWith("/")
-                          ? activeQuestion.imageUrl
-                          : `/${activeQuestion.imageUrl}`
-                      }
-                      alt="Question Diagram"
-                      className="max-h-72 object-contain"
-                    />
-                  </div>
-                )}
+                {(() => {
+                  const normalizedImage =
+                    activeQuestion.imageUrl &&
+                    !activeQuestion.imageUrl.startsWith("http") &&
+                    !activeQuestion.imageUrl.startsWith("/")
+                      ? `/${activeQuestion.imageUrl}`
+                      : activeQuestion.imageUrl;
+                  const safeImg = getSafeImageSrc(normalizedImage, true);
+                  if (!safeImg) return null;
+                  return (
+                    <div className="mt-4 border border-slate-800 rounded-lg p-4 bg-slate-950 flex justify-center">
+                      <img
+                        src={safeImg}
+                        alt="Question Diagram"
+                        className="max-h-72 object-contain"
+                      />
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Options or Numerical */}

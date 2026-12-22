@@ -1,6 +1,53 @@
-import { API_BASE, apiRequest, getAuthToken } from "./apiClient";
+import { API_BASE, apiRequest, getAuthToken, type PaginationMeta } from "./apiClient";
+import type { PaperTestType } from "./examCatalogApi";
 
+export type { PaginationMeta };
 export type ExamStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+
+export interface AdminCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description: string | null;
+  orderIndex: number;
+  isActive: boolean;
+  examCount: number;
+}
+
+export interface AdminCatalogChapter {
+  id: string;
+  examId: string;
+  subjectId: string;
+  name: string;
+  orderIndex: number;
+  isActive: boolean;
+}
+
+export interface AdminCatalogSubject {
+  id: string;
+  examId: string;
+  name: string;
+  orderIndex: number;
+  isActive: boolean;
+  chapters: AdminCatalogChapter[];
+}
+
+export interface AdminCatalogExam {
+  id: string;
+  name: string;
+  displayName: string;
+  slug: string;
+  categoryId: string | null;
+  categoryName: string;
+  description: string;
+  isActive: boolean;
+  defaultDurationMinutes: number;
+  defaultPositiveMarks: number;
+  defaultNegativeMarks: number;
+  orderIndex: number;
+  paperCount: number;
+  subjects: AdminCatalogSubject[];
+}
 
 export interface AdminOverviewStats {
   totalStudents: number;
@@ -40,10 +87,17 @@ export interface AdminExam {
   id: string;
   examId: string;
   category: string;
+  examSlug?: string | null;
+  categoryName?: string | null;
   name: string;
   date: string;
   year: number;
   session: string;
+  testType: PaperTestType;
+  subjectId?: string | null;
+  subjectName?: string | null;
+  chapterId?: string | null;
+  chapterName?: string | null;
   durationMinutes: number;
   maxMarks: number;
   positiveMarks: number;
@@ -178,16 +232,34 @@ export function fetchAdminOverview() {
   }>("/api/admin/overview", { auth: true });
 }
 
-export function fetchAdminExams() {
-  return apiRequest<{ exams: AdminExam[] }>("/api/admin/exams", { auth: true });
+export function fetchAdminExams(params?: {
+  page?: number;
+  limit?: number;
+  status?: ExamStatus;
+  search?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.status) qs.set("status", params.status);
+  if (params?.search?.trim()) qs.set("search", params.search.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<{ exams: AdminExam[]; pagination?: PaginationMeta }>(
+    `/api/admin/exams${suffix}`,
+    { auth: true }
+  );
 }
 
 export function createAdminExam(payload: {
-  category: string;
+  examId?: string;
+  category?: string;
   name: string;
   date: string;
   year: number;
   session: string;
+  testType?: PaperTestType;
+  subjectId?: string | null;
+  chapterId?: string | null;
   durationMinutes: number;
   maxMarks: number;
   positiveMarks: number;
@@ -204,11 +276,15 @@ export function createAdminExam(payload: {
 export function updateAdminExam(
   shiftId: string,
   payload: Partial<{
+    examId: string;
     category: string;
     name: string;
     date: string;
     year: number;
     session: string;
+    testType: PaperTestType;
+    subjectId: string | null;
+    chapterId: string | null;
     durationMinutes: number;
     maxMarks: number;
     positiveMarks: number;
@@ -234,15 +310,19 @@ export function fetchAdminQuestions(params: {
   year?: string;
   difficulty?: string;
   shiftId?: string;
+  page?: number;
+  limit?: number;
 }) {
   const qs = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
-    if (v && v.trim()) qs.set(k, v.trim());
+    if (typeof v === "number" && Number.isFinite(v)) qs.set(k, String(v));
+    else if (typeof v === "string" && v.trim()) qs.set(k, v.trim());
   });
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return apiRequest<{ questions: AdminQuestion[] }>(`/api/admin/questions${suffix}`, {
-    auth: true,
-  });
+  return apiRequest<{ questions: AdminQuestion[]; pagination?: PaginationMeta }>(
+    `/api/admin/questions${suffix}`,
+    { auth: true }
+  );
 }
 
 export function createAdminQuestion(payload: {
@@ -334,6 +414,7 @@ export function previewAdminQuestionImport(payload: {
   shiftId: string;
   csvText?: string;
   rows?: Record<string, unknown>[];
+  fileName?: string;
 }) {
   return apiRequest<ImportPreviewResponse>("/api/admin/questions/import/preview", {
     method: "POST",
@@ -346,6 +427,7 @@ export function confirmAdminQuestionImport(payload: {
   shiftId: string;
   csvText?: string;
   rows?: Record<string, unknown>[];
+  fileName?: string;
 }) {
   return apiRequest<ImportConfirmResponse>("/api/admin/questions/import/confirm", {
     method: "POST",
@@ -354,11 +436,16 @@ export function confirmAdminQuestionImport(payload: {
   });
 }
 
-export function fetchAdminStudents(search?: string) {
-  const qs = search && search.trim() ? `?search=${encodeURIComponent(search.trim())}` : "";
-  return apiRequest<{ students: AdminStudent[] }>(`/api/admin/students${qs}`, {
-    auth: true,
-  });
+export function fetchAdminStudents(search?: string, page?: number, limit?: number) {
+  const qs = new URLSearchParams();
+  if (search && search.trim()) qs.set("search", search.trim());
+  if (page) qs.set("page", String(page));
+  if (limit) qs.set("limit", String(limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<{ students: AdminStudent[]; pagination?: PaginationMeta }>(
+    `/api/admin/students${suffix}`,
+    { auth: true }
+  );
 }
 
 export function fetchAdminResults(params: {
@@ -367,25 +454,166 @@ export function fetchAdminResults(params: {
   dateFrom?: string;
   dateTo?: string;
   search?: string;
+  page?: number;
+  limit?: number;
 }) {
   const qs = new URLSearchParams();
   Object.entries(params).forEach(([k, v]) => {
-    if (v && v.trim()) qs.set(k, v.trim());
+    if (typeof v === "number" && Number.isFinite(v)) qs.set(k, String(v));
+    else if (typeof v === "string" && v.trim()) qs.set(k, v.trim());
   });
   const suffix = qs.toString() ? `?${qs.toString()}` : "";
-  return apiRequest<{ results: AdminResultRecord[] }>(`/api/admin/results${suffix}`, {
-    auth: true,
-  });
+  return apiRequest<{ results: AdminResultRecord[]; pagination?: PaginationMeta }>(
+    `/api/admin/results${suffix}`,
+    { auth: true }
+  );
 }
 
-export function fetchAdminAuditLogs() {
-  return apiRequest<{ logs: AdminAuditLog[] }>("/api/admin/audit-logs", {
-    auth: true,
-  });
+export function fetchAdminAuditLogs(page?: number, limit?: number) {
+  const qs = new URLSearchParams();
+  if (page) qs.set("page", String(page));
+  if (limit) qs.set("limit", String(limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return apiRequest<{ logs: AdminAuditLog[]; pagination?: PaginationMeta }>(
+    `/api/admin/audit-logs${suffix}`,
+    { auth: true }
+  );
 }
 
 export function fetchAdminSettings() {
   return apiRequest<{ settings: AdminSettings }>("/api/admin/settings", {
     auth: true,
   });
+}
+
+export function fetchAdminCategories() {
+  return apiRequest<{ categories: AdminCategory[] }>("/api/admin/categories", {
+    auth: true,
+  });
+}
+
+export function createAdminCategory(payload: {
+  name: string;
+  description?: string;
+  orderIndex?: number;
+}) {
+  return apiRequest<{ message: string; category: AdminCategory }>(
+    "/api/admin/categories",
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateAdminCategory(
+  categoryId: string,
+  payload: Partial<{
+    name: string;
+    description: string;
+    orderIndex: number;
+    isActive: boolean;
+  }>
+) {
+  return apiRequest<{ message: string; category: AdminCategory }>(
+    `/api/admin/categories/${encodeURIComponent(categoryId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchAdminCatalogExams() {
+  return apiRequest<{ catalogExams: AdminCatalogExam[] }>(
+    "/api/admin/catalog-exams",
+    { auth: true }
+  );
+}
+
+export function createAdminCatalogExam(payload: {
+  name: string;
+  displayName?: string;
+  categoryId: string;
+  description?: string;
+  defaultDurationMinutes: number;
+  defaultPositiveMarks: number;
+  defaultNegativeMarks: number;
+  isActive?: boolean;
+}) {
+  return apiRequest<{ message: string; catalogExam: AdminCatalogExam }>(
+    "/api/admin/catalog-exams",
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function updateAdminCatalogExam(
+  examId: string,
+  payload: Partial<{
+    name: string;
+    displayName: string;
+    categoryId: string;
+    description: string;
+    defaultDurationMinutes: number;
+    defaultPositiveMarks: number;
+    defaultNegativeMarks: number;
+    isActive: boolean;
+  }>
+) {
+  return apiRequest<{ message: string; catalogExam: AdminCatalogExam }>(
+    `/api/admin/catalog-exams/${encodeURIComponent(examId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function createAdminExamSubject(examId: string, name: string) {
+  return apiRequest<{ message: string; subject: AdminCatalogSubject }>(
+    `/api/admin/catalog-exams/${encodeURIComponent(examId)}/subjects`,
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify({ name }),
+    }
+  );
+}
+
+export function deleteAdminExamSubject(subjectId: string) {
+  return apiRequest<{ message: string }>(
+    `/api/admin/subjects/${encodeURIComponent(subjectId)}`,
+    {
+      method: "DELETE",
+      auth: true,
+    }
+  );
+}
+
+export function createAdminExamChapter(subjectId: string, name: string) {
+  return apiRequest<{ message: string; chapter: AdminCatalogChapter }>(
+    `/api/admin/subjects/${encodeURIComponent(subjectId)}/chapters`,
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify({ name }),
+    }
+  );
+}
+
+export function deleteAdminExamChapter(chapterId: string) {
+  return apiRequest<{ message: string }>(
+    `/api/admin/chapters/${encodeURIComponent(chapterId)}`,
+    {
+      method: "DELETE",
+      auth: true,
+    }
+  );
 }

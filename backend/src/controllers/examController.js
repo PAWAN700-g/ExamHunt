@@ -1,15 +1,40 @@
 const prisma = require("../lib/prisma");
 
-// Get all exams along with their corresponding shifts and question counts
+// Get all active exams along with their published shifts and question counts (backward-compatible)
 const getExams = async (req, res) => {
   try {
     const exams = await prisma.exam.findMany({
-      orderBy: { name: "asc" },
-      include: {
+      where: { isActive: true },
+      orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+      select: {
+        id: true,
+        name: true,
+        displayName: true,
+        slug: true,
+        description: true,
+        defaultDurationMinutes: true,
+        defaultPositiveMarks: true,
+        defaultNegativeMarks: true,
+        isActive: true,
+        orderIndex: true,
+        categoryId: true,
+        category: { select: { id: true, name: true, slug: true } },
         shifts: {
           where: { status: "PUBLISHED" },
           orderBy: { date: "desc" },
-          include: {
+          select: {
+            id: true,
+            name: true,
+            year: true,
+            session: true,
+            date: true,
+            status: true,
+            testType: true,
+            durationMinutes: true,
+            maxMarks: true,
+            positiveMarks: true,
+            negativeMarks: true,
+            source: true,
             _count: {
               select: { questions: true },
             },
@@ -21,6 +46,215 @@ const getExams = async (req, res) => {
   } catch (error) {
     console.error("Error fetching exams:", error);
     return res.status(500).json({ error: "Failed to retrieve exams." });
+  }
+};
+
+// Get categorized multi-exam catalogue with real PostgreSQL published test counts
+const getExamCatalog = async (req, res) => {
+  try {
+    const search = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+    const categoryFilter =
+      typeof req.query.category === "string" ? req.query.category.trim().toLowerCase() : "";
+    const onlyAvailable = req.query.onlyAvailable === "true";
+
+    const categories = await prisma.examCategory.findMany({
+      where: { isActive: true },
+      orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+      include: {
+        exams: {
+          where: { isActive: true },
+          orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+          include: {
+            _count: { select: { subjects: true } },
+            shifts: {
+              where: { status: "PUBLISHED" },
+              select: {
+                id: true,
+                testType: true,
+                _count: { select: { questions: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const formattedCategories = [];
+    let totalExams = 0;
+    let availableExamsCount = 0;
+
+    for (const cat of categories) {
+      if (
+        categoryFilter &&
+        categoryFilter !== "all" &&
+        cat.slug.toLowerCase() !== categoryFilter &&
+        cat.name.toLowerCase() !== categoryFilter
+      ) {
+        continue;
+      }
+
+      const mappedExams = [];
+      for (const ex of cat.exams) {
+        const displayName = ex.displayName || ex.name;
+        if (search) {
+          const haystack = `${displayName} ${ex.name} ${cat.name} ${ex.description || ""}`.toLowerCase();
+          if (!haystack.includes(search)) continue;
+        }
+
+        const liveShifts = (ex.shifts || []).filter((s) => (s._count?.questions || 0) > 0);
+        const testTypeCounts = {
+          FULL_LENGTH: 0,
+          SECTIONAL: 0,
+          SUBJECT_WISE: 0,
+          CHAPTER_WISE: 0,
+          PREVIOUS_YEAR: 0,
+        };
+        let totalPublishedQuestions = 0;
+        for (const s of liveShifts) {
+          totalPublishedQuestions += s._count?.questions || 0;
+          if (Object.prototype.hasOwnProperty.call(testTypeCounts, s.testType)) {
+            testTypeCounts[s.testType]++;
+          }
+        }
+
+        const isAvailable = liveShifts.length > 0;
+        if (onlyAvailable && !isAvailable) continue;
+
+        totalExams++;
+        if (isAvailable) availableExamsCount++;
+
+        mappedExams.push({
+          id: ex.id,
+          name: ex.name,
+          displayName,
+          slug: ex.slug || ex.id,
+          description: ex.description || "",
+          categoryId: cat.id,
+          categoryName: cat.name,
+          categorySlug: cat.slug,
+          defaultDurationMinutes: ex.defaultDurationMinutes,
+          defaultPositiveMarks: ex.defaultPositiveMarks,
+          defaultNegativeMarks: ex.defaultNegativeMarks,
+          subjectCount: ex._count?.subjects || 0,
+          publishedPapersCount: liveShifts.length,
+          totalPublishedQuestions,
+          testTypeCounts,
+          isAvailable,
+        });
+      }
+
+      if (mappedExams.length > 0 || !search) {
+        formattedCategories.push({
+          id: cat.id,
+          name: cat.name,
+          slug: cat.slug,
+          description: cat.description || "",
+          examCount: mappedExams.length,
+          availableExamsCount: mappedExams.filter((e) => e.isAvailable).length,
+          exams: mappedExams,
+        });
+      }
+    }
+
+    return res.status(200).json({
+      categories: formattedCategories,
+      totalCategories: formattedCategories.length,
+      totalExams,
+      availableExamsCount,
+    });
+  } catch (error) {
+    console.error("Error fetching exam catalog:", error);
+    return res.status(500).json({ error: "Failed to load exam catalogue." });
+  }
+};
+
+// Get a single active exam dashboard payload by slug (only published papers with >= 1 question)
+const getExamBySlug = async (req, res) => {
+  try {
+    const rawSlug = typeof req.params.slug === "string" ? req.params.slug.trim().toLowerCase() : "";
+    if (!rawSlug) {
+      return res.status(400).json({ error: "Valid exam slug is required." });
+    }
+
+    const normalizedSlug = rawSlug === "jee-main" ? "jee-mains" : rawSlug;
+
+    const exam = await prisma.exam.findFirst({
+      where: {
+        isActive: true,
+        OR: [
+          { slug: normalizedSlug },
+          { name: { equals: rawSlug.replace(/-/g, " "), mode: "insensitive" } },
+          { displayName: { equals: rawSlug.replace(/-/g, " "), mode: "insensitive" } },
+        ],
+      },
+      include: {
+        category: { select: { id: true, name: true, slug: true, isActive: true } },
+        subjects: {
+          where: { isActive: true },
+          orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+          include: {
+            chapters: {
+              where: { isActive: true },
+              orderBy: [{ orderIndex: "asc" }, { name: "asc" }],
+            },
+          },
+        },
+        shifts: {
+          where: { status: "PUBLISHED" },
+          orderBy: [{ year: "desc" }, { date: "desc" }],
+          include: {
+            examSubject: { select: { id: true, name: true } },
+            examChapter: { select: { id: true, name: true } },
+            _count: { select: { questions: true } },
+          },
+        },
+      },
+    });
+
+    if (!exam || (exam.category && exam.category.isActive === false)) {
+      return res.status(404).json({ error: "Exam not found or currently inactive." });
+    }
+
+    const publishedPapers = (exam.shifts || [])
+      .filter((s) => (s._count?.questions || 0) > 0)
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        date: s.date,
+        year: s.year,
+        session: s.session,
+        testType: s.testType,
+        subjectId: s.subjectId,
+        subjectName: s.examSubject?.name || null,
+        chapterId: s.chapterId,
+        chapterName: s.examChapter?.name || null,
+        durationMinutes: s.durationMinutes,
+        maxMarks: s.maxMarks,
+        positiveMarks: s.positiveMarks,
+        negativeMarks: s.negativeMarks,
+        source: s.source || "",
+        questionCount: s._count?.questions || 0,
+      }));
+
+    return res.status(200).json({
+      exam: {
+        id: exam.id,
+        name: exam.name,
+        displayName: exam.displayName || exam.name,
+        slug: exam.slug || exam.id,
+        description: exam.description || "",
+        category: exam.category,
+        defaultDurationMinutes: exam.defaultDurationMinutes,
+        defaultPositiveMarks: exam.defaultPositiveMarks,
+        defaultNegativeMarks: exam.defaultNegativeMarks,
+        subjects: exam.subjects,
+        publishedPapers,
+        isAvailable: publishedPapers.length > 0,
+      },
+    });
+  } catch (error) {
+    console.error("Error fetching exam by slug:", error);
+    return res.status(500).json({ error: "Failed to load exam workspace." });
   }
 };
 
@@ -37,8 +271,16 @@ const getShiftInstructions = async (req, res) => {
       where: { id: shiftId },
       include: {
         exam: {
-          select: { id: true, name: true },
+          select: {
+            id: true,
+            name: true,
+            displayName: true,
+            slug: true,
+            isActive: true,
+          },
         },
+        examSubject: { select: { id: true, name: true } },
+        examChapter: { select: { id: true, name: true } },
         questions: {
           select: {
             subject: true,
@@ -49,7 +291,11 @@ const getShiftInstructions = async (req, res) => {
       },
     });
 
-    if (!shift || (shift.status !== "PUBLISHED" && req.user?.role !== "ADMIN")) {
+    if (
+      !shift ||
+      ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
+        req.user?.role !== "ADMIN")
+    ) {
       return res.status(404).json({
         error: "Paper not available yet.",
         isAvailable: false,
@@ -106,8 +352,12 @@ const getShiftInstructions = async (req, res) => {
 
     return res.status(200).json({
       shiftId: shift.id,
-      examName: shift.exam?.name || "JEE Main",
+      examName: shift.exam?.displayName || shift.exam?.name || "ExamHunt Paper",
+      examSlug: shift.exam?.slug || null,
       shiftName: shift.name,
+      testType: shift.testType,
+      subjectName: shift.examSubject?.name || null,
+      chapterName: shift.examChapter?.name || null,
       examDate: shift.date,
       durationMinutes,
       totalQuestions,
@@ -138,7 +388,7 @@ const getShiftDetails = async (req, res) => {
       where: { id: shiftId },
       include: {
         exam: {
-          select: { id: true, name: true },
+          select: { id: true, name: true, displayName: true, slug: true, isActive: true },
         },
         questions: {
           select: {
@@ -158,7 +408,11 @@ const getShiftDetails = async (req, res) => {
       },
     });
 
-    if (!shift || (shift.status !== "PUBLISHED" && req.user?.role !== "ADMIN")) {
+    if (
+      !shift ||
+      ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
+        req.user?.role !== "ADMIN")
+    ) {
       return res.status(404).json({ error: "Shift not found." });
     }
 
@@ -192,6 +446,8 @@ const createExam = async (req, res) => {
 
 module.exports = {
   getExams,
+  getExamCatalog,
+  getExamBySlug,
   getShiftInstructions,
   getShiftDetails,
   createExam,

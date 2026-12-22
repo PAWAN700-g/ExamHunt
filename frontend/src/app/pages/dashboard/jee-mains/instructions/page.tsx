@@ -59,11 +59,14 @@ function ExamInstructionsContent() {
   const examDateParam = searchParams.get("examDate") || "";
   const shiftName = searchParams.get("shift") || "";
   const shiftIdParam = searchParams.get("shiftId") || "";
+  const returnToParam = searchParams.get("returnTo") || "";
 
   const isAdvanced = examName.toLowerCase().includes("advanced");
-  const backRoute = `/pages/dashboard/jee-mains?type=${
-    isAdvanced ? "advanced" : "mains"
-  }`;
+  const safeReturnTo =
+    returnToParam.startsWith("/pages/dashboard") ? returnToParam : "";
+  const backRoute =
+    safeReturnTo ||
+    `/pages/dashboard/jee-mains?type=${isAdvanced ? "advanced" : "mains"}`;
 
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
@@ -205,6 +208,9 @@ function ExamInstructionsContent() {
         name: instructions?.shiftName || shiftName || `${examName} ${year}`,
         year: String(year),
       });
+      if (safeReturnTo) {
+        workspaceParams.set("returnTo", safeReturnTo);
+      }
       router.push(`/pages/dashboard/jee-mains/workspace?${workspaceParams.toString()}`);
     } catch (err: any) {
       if (err?.status === 401) {

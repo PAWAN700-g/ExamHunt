@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import * as XLSX from "xlsx";
+import { readSheet } from "read-excel-file/browser";
 import {
   Activity,
   Archive,
@@ -17,10 +17,12 @@ import {
   FileText,
   Filter,
   GraduationCap,
+  Layers,
   LayoutDashboard,
   LogOut,
   Menu,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Settings,
@@ -35,16 +37,31 @@ import {
 import {
   fetchCurrentUser,
   getAuthToken,
+  getSafeImageSrc,
   logoutUser,
   type AuthUser,
+  type PaginationMeta,
 } from "../../lib/apiClient";
+import { PaginationControls } from "../components/PaginationControls";
+import {
+  TEST_TYPE_LABELS,
+  type PaperTestType,
+} from "../../lib/examCatalogApi";
 import {
   confirmAdminQuestionImport,
+  createAdminCatalogExam,
+  createAdminCategory,
   createAdminExam,
+  createAdminExamChapter,
+  createAdminExamSubject,
   createAdminQuestion,
+  deleteAdminExamChapter,
+  deleteAdminExamSubject,
   deleteAdminQuestion,
   downloadQuestionTemplateCsv,
   fetchAdminAuditLogs,
+  fetchAdminCatalogExams,
+  fetchAdminCategories,
   fetchAdminExams,
   fetchAdminOverview,
   fetchAdminQuestions,
@@ -52,9 +69,13 @@ import {
   fetchAdminSettings,
   fetchAdminStudents,
   previewAdminQuestionImport,
+  updateAdminCatalogExam,
+  updateAdminCategory,
   updateAdminExam,
   updateAdminQuestion,
   type AdminAuditLog,
+  type AdminCatalogExam,
+  type AdminCategory,
   type AdminExam,
   type AdminOverviewStats,
   type AdminQuestion,
@@ -69,22 +90,28 @@ import {
 
 type AdminTab =
   | "overview"
+  | "catalogue"
   | "exams"
   | "questions"
   | "students"
   | "results"
   | "settings";
 
-const EXAM_CATEGORIES = [
-  "JEE Main",
-  "JEE Advanced",
-  "NEET",
-  "SSC CGL",
-  "Foundation",
-  "Mock Practice",
+const SUBJECT_OPTIONS = [
+  "Physics",
+  "Chemistry",
+  "Math",
+  "Mathematics",
+  "Biology",
+  "Quantitative Aptitude",
+  "Reasoning",
+  "English Comprehension",
+  "General Awareness",
+  "General Science",
+  "General Hindi",
+  "Child Development & Pedagogy",
+  "General",
 ];
-
-const SUBJECT_OPTIONS = ["Physics", "Chemistry", "Math", "Biology", "General"];
 
 function StatusBadge({ status }: { status: ExamStatus }) {
   const styles: Record<ExamStatus, string> = {
@@ -124,6 +151,9 @@ export default function AdminPanelPage() {
   const [recentActivity, setRecentActivity] = useState<RecentStudentActivity[]>([]);
   const [recentAuditLogs, setRecentAuditLogs] = useState<AdminAuditLog[]>([]);
   const [exams, setExams] = useState<AdminExam[]>([]);
+  const [allExamOptions, setAllExamOptions] = useState<AdminExam[]>([]);
+  const [adminCategories, setAdminCategories] = useState<AdminCategory[]>([]);
+  const [catalogExams, setCatalogExams] = useState<AdminCatalogExam[]>([]);
   const [questions, setQuestions] = useState<AdminQuestion[]>([]);
   const [students, setStudents] = useState<AdminStudent[]>([]);
   const [results, setResults] = useState<AdminResultRecord[]>([]);
@@ -131,15 +161,57 @@ export default function AdminPanelPage() {
   const [settings, setSettings] = useState<AdminSettings | null>(null);
   const [dataLoading, setDataLoading] = useState(false);
 
-  // Exam Modal State
+  // Per-tab Pagination State
+  const [examsPage, setExamsPage] = useState(1);
+  const [examsPagination, setExamsPagination] = useState<PaginationMeta | null>(null);
+  const [questionsPage, setQuestionsPage] = useState(1);
+  const [questionsPagination, setQuestionsPagination] = useState<PaginationMeta | null>(null);
+  const [studentsPage, setStudentsPage] = useState(1);
+  const [studentsPagination, setStudentsPagination] = useState<PaginationMeta | null>(null);
+  const [resultsPage, setResultsPage] = useState(1);
+  const [resultsPagination, setResultsPagination] = useState<PaginationMeta | null>(null);
+  const [auditPage, setAuditPage] = useState(1);
+  const [auditPagination, setAuditPagination] = useState<PaginationMeta | null>(null);
+  const [tableLoading, setTableLoading] = useState(false);
+
+  // Catalogue Management State
+  const [catalogueCategoryFilter, setCatalogueCategoryFilter] = useState("");
+  const [catalogueSearch, setCatalogueSearch] = useState("");
+  const [catModalOpen, setCatModalOpen] = useState(false);
+  const [newCategoryName, setNewCategoryName] = useState("");
+  const [newCategoryDesc, setNewCategoryDesc] = useState("");
+  const [catalogExamModalOpen, setCatalogExamModalOpen] = useState(false);
+  const [editingCatalogExam, setEditingCatalogExam] =
+    useState<AdminCatalogExam | null>(null);
+  const [catalogExamSubmitting, setCatalogExamSubmitting] = useState(false);
+  const [catalogExamForm, setCatalogExamForm] = useState({
+    name: "",
+    displayName: "",
+    categoryId: "",
+    description: "",
+    defaultDurationMinutes: "60",
+    defaultPositiveMarks: "1",
+    defaultNegativeMarks: "-0.25",
+    isActive: true,
+  });
+  const [syllabusExamId, setSyllabusExamId] = useState<string | null>(null);
+  const [newSubjectName, setNewSubjectName] = useState("");
+  const [newChapterTargetSubId, setNewChapterTargetSubId] = useState("");
+  const [newChapterName, setNewChapterName] = useState("");
+
+  // Exam Paper Modal State
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<AdminExam | null>(null);
   const [examSubmitting, setExamSubmitting] = useState(false);
   const [examForm, setExamForm] = useState({
+    examId: "",
     category: "JEE Main",
     name: "",
     year: String(new Date().getFullYear()),
     session: "January Attempt",
+    testType: "FULL_LENGTH" as PaperTestType,
+    subjectId: "",
+    chapterId: "",
     date: new Date().toISOString().split("T")[0],
     durationMinutes: "180",
     maxMarks: "300",
@@ -216,57 +288,83 @@ export default function AdminPanelPage() {
   const loadAllCoreData = useCallback(async () => {
     setDataLoading(true);
     try {
-      const [ov, ex] = await Promise.all([fetchAdminOverview(), fetchAdminExams()]);
+      const [ov, exPage, exAll, cats, catExams] = await Promise.all([
+        fetchAdminOverview(),
+        fetchAdminExams({ page: examsPage, limit: 20 }),
+        fetchAdminExams({ limit: 100 }),
+        fetchAdminCategories(),
+        fetchAdminCatalogExams(),
+      ]);
       setStats(ov.stats);
       setRecentActivity(ov.recentActivity);
       setRecentAuditLogs(ov.recentAuditLogs);
-      setExams(ex.exams);
+      setExams(exPage.exams);
+      setExamsPagination(exPage.pagination || null);
+      setAllExamOptions(exAll.exams);
+      setAdminCategories(cats.categories);
+      setCatalogExams(catExams.catalogExams);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to load admin data.");
     } finally {
       setDataLoading(false);
     }
-  }, [notify]);
+  }, [examsPage, notify]);
 
   const loadQuestions = useCallback(async () => {
+    setTableLoading(true);
     try {
-      const res = await fetchAdminQuestions(qFilters);
+      const res = await fetchAdminQuestions({ ...qFilters, page: questionsPage, limit: 20 });
       setQuestions(res.questions);
+      setQuestionsPagination(res.pagination || null);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to load questions.");
+    } finally {
+      setTableLoading(false);
     }
-  }, [qFilters, notify]);
+  }, [qFilters, questionsPage, notify]);
 
   const loadStudents = useCallback(async () => {
+    setTableLoading(true);
     try {
-      const res = await fetchAdminStudents(studentSearch);
+      const res = await fetchAdminStudents(studentSearch, studentsPage, 20);
       setStudents(res.students);
+      setStudentsPagination(res.pagination || null);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to load students.");
+    } finally {
+      setTableLoading(false);
     }
-  }, [studentSearch, notify]);
+  }, [studentSearch, studentsPage, notify]);
 
   const loadResults = useCallback(async () => {
+    setTableLoading(true);
     try {
-      const res = await fetchAdminResults(resultFilters);
+      const res = await fetchAdminResults({ ...resultFilters, page: resultsPage, limit: 20 });
       setResults(res.results);
+      setResultsPagination(res.pagination || null);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to load results.");
+    } finally {
+      setTableLoading(false);
     }
-  }, [resultFilters, notify]);
+  }, [resultFilters, resultsPage, notify]);
 
   const loadSettingsAndLogs = useCallback(async () => {
+    setTableLoading(true);
     try {
       const [st, logs] = await Promise.all([
         fetchAdminSettings(),
-        fetchAdminAuditLogs(),
+        fetchAdminAuditLogs(auditPage, 20),
       ]);
       setSettings(st.settings);
       setAuditLogs(logs.logs);
+      setAuditPagination(logs.pagination || null);
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to load settings.");
+    } finally {
+      setTableLoading(false);
     }
-  }, [notify]);
+  }, [auditPage, notify]);
 
   // Verify authentication and ADMIN role on mount
   useEffect(() => {
@@ -316,26 +414,164 @@ export default function AdminPanelPage() {
     loadSettingsAndLogs,
   ]);
 
-  const examShiftOptions = useMemo(() => exams, [exams]);
+  const examShiftOptions = useMemo(() => allExamOptions, [allExamOptions]);
 
   const handleLogout = async () => {
     await logoutUser();
     router.push("/login");
   };
 
-  // ---------------- Exam Handlers ----------------
+  // ---------------- Catalogue Handlers ----------------
+  const syllabusExam = useMemo(
+    () => catalogExams.find((e) => e.id === syllabusExamId) || null,
+    [catalogExams, syllabusExamId]
+  );
+
+  const selectedPaperExamObj = useMemo(
+    () =>
+      catalogExams.find(
+        (e) =>
+          e.id === examForm.examId ||
+          e.name.toLowerCase() === examForm.category.toLowerCase() ||
+          e.displayName.toLowerCase() === examForm.category.toLowerCase()
+      ) || null,
+    [catalogExams, examForm.examId, examForm.category]
+  );
+
+  const openAddCatalogExamModal = () => {
+    setEditingCatalogExam(null);
+    setCatalogExamForm({
+      name: "",
+      displayName: "",
+      categoryId: adminCategories[0]?.id || "",
+      description: "",
+      defaultDurationMinutes: "60",
+      defaultPositiveMarks: "1",
+      defaultNegativeMarks: "-0.25",
+      isActive: true,
+    });
+    setCatalogExamModalOpen(true);
+  };
+
+  const openEditCatalogExamModal = (ex: AdminCatalogExam) => {
+    setEditingCatalogExam(ex);
+    setCatalogExamForm({
+      name: ex.name,
+      displayName: ex.displayName,
+      categoryId: ex.categoryId || adminCategories[0]?.id || "",
+      description: ex.description || "",
+      defaultDurationMinutes: String(ex.defaultDurationMinutes ?? 60),
+      defaultPositiveMarks: String(ex.defaultPositiveMarks ?? 1),
+      defaultNegativeMarks: String(ex.defaultNegativeMarks ?? -0.25),
+      isActive: ex.isActive,
+    });
+    setCatalogExamModalOpen(true);
+  };
+
+  const handleSaveCatalogExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCatalogExamSubmitting(true);
+    try {
+      const payload = {
+        name: catalogExamForm.name.trim(),
+        displayName: catalogExamForm.displayName.trim() || catalogExamForm.name.trim(),
+        categoryId: catalogExamForm.categoryId,
+        description: catalogExamForm.description.trim(),
+        defaultDurationMinutes: parseInt(catalogExamForm.defaultDurationMinutes, 10),
+        defaultPositiveMarks: Number(catalogExamForm.defaultPositiveMarks),
+        defaultNegativeMarks: Number(catalogExamForm.defaultNegativeMarks),
+        isActive: catalogExamForm.isActive,
+      };
+      if (editingCatalogExam) {
+        const res = await updateAdminCatalogExam(editingCatalogExam.id, payload);
+        notify("success", res.message || "Exam updated.");
+      } else {
+        const res = await createAdminCatalogExam(payload);
+        notify("success", res.message || "Exam added to catalogue.");
+      }
+      setCatalogExamModalOpen(false);
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to save exam.");
+    } finally {
+      setCatalogExamSubmitting(false);
+    }
+  };
+
+  const handleToggleCatalogExamActive = async (ex: AdminCatalogExam) => {
+    try {
+      const res = await updateAdminCatalogExam(ex.id, { isActive: !ex.isActive });
+      notify(
+        "success",
+        `${ex.displayName} is now ${!ex.isActive ? "Active" : "Inactive"}.`
+      );
+      if (res.catalogExam) await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to toggle exam.");
+    }
+  };
+
+  const handleCreateCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      const res = await createAdminCategory({
+        name: newCategoryName.trim(),
+        description: newCategoryDesc.trim(),
+      });
+      notify("success", res.message || "Category added.");
+      setNewCategoryName("");
+      setNewCategoryDesc("");
+      setCatModalOpen(false);
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to create category.");
+    }
+  };
+
+  const handleAddSubject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!syllabusExam || !newSubjectName.trim()) return;
+    try {
+      await createAdminExamSubject(syllabusExam.id, newSubjectName.trim());
+      setNewSubjectName("");
+      notify("success", "Subject added.");
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to add subject.");
+    }
+  };
+
+  const handleAddChapter = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newChapterTargetSubId || !newChapterName.trim()) return;
+    try {
+      await createAdminExamChapter(newChapterTargetSubId, newChapterName.trim());
+      setNewChapterName("");
+      notify("success", "Chapter added.");
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to add chapter.");
+    }
+  };
+
+  // ---------------- Exam Paper Handlers ----------------
   const openCreateExamModal = () => {
     setEditingExam(null);
+    const defaultCatExam = catalogExams[0] || null;
     setExamForm({
-      category: "JEE Main",
+      examId: defaultCatExam?.id || "",
+      category: defaultCatExam?.displayName || "JEE Mains",
       name: "",
       year: String(new Date().getFullYear()),
-      session: "January Attempt",
+      session: "Full-Length Series",
+      testType: "FULL_LENGTH",
+      subjectId: "",
+      chapterId: "",
       date: new Date().toISOString().split("T")[0],
-      durationMinutes: "180",
-      maxMarks: "300",
-      positiveMarks: "4",
-      negativeMarks: "-1",
+      durationMinutes: String(defaultCatExam?.defaultDurationMinutes ?? 180),
+      maxMarks: "100",
+      positiveMarks: String(defaultCatExam?.defaultPositiveMarks ?? 4),
+      negativeMarks: String(defaultCatExam?.defaultNegativeMarks ?? -1),
       source: "",
     });
     setExamModalOpen(true);
@@ -344,10 +580,14 @@ export default function AdminPanelPage() {
   const openEditExamModal = (ex: AdminExam) => {
     setEditingExam(ex);
     setExamForm({
+      examId: ex.examId || "",
       category: ex.category,
       name: ex.name,
       year: String(ex.year || new Date(ex.date).getUTCFullYear()),
       session: ex.session || "January Attempt",
+      testType: ex.testType || "FULL_LENGTH",
+      subjectId: ex.subjectId || "",
+      chapterId: ex.chapterId || "",
       date: new Date(ex.date).toISOString().split("T")[0],
       durationMinutes: String(ex.durationMinutes || 180),
       maxMarks: String(ex.maxMarks || 300),
@@ -363,10 +603,14 @@ export default function AdminPanelPage() {
     setExamSubmitting(true);
     try {
       const payload = {
+        examId: examForm.examId || undefined,
         category: examForm.category.trim(),
         name: examForm.name.trim(),
         year: parseInt(examForm.year, 10),
         session: examForm.session.trim(),
+        testType: examForm.testType,
+        subjectId: examForm.subjectId || null,
+        chapterId: examForm.chapterId || null,
         date: examForm.date,
         durationMinutes: parseInt(examForm.durationMinutes, 10),
         maxMarks: Number(examForm.maxMarks),
@@ -516,25 +760,80 @@ export default function AdminPanelPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setImportFileName(file.name);
+    const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+    const MAX_UPLOAD_ROWS = 500;
+    const MAX_UPLOAD_COLS = 25;
+    const FORBIDDEN_HEADER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+    setImportFileName("");
     setImportPreview(null);
     setImportConfirmResult(null);
+    setImportParsedRows(null);
+    setImportCsvText("");
 
     try {
       const lower = file.name.toLowerCase();
-      if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf, { type: "array" });
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {
-          defval: "",
-        });
+      if (!lower.endsWith(".csv") && !lower.endsWith(".xlsx")) {
+        notify(
+          "error",
+          "Unsupported file format. Only .csv and .xlsx files are allowed (please save .xls files as .xlsx or .csv)."
+        );
+        return;
+      }
+      if (file.size > MAX_UPLOAD_BYTES) {
+        notify("error", "File size exceeds maximum limit of 2 MB.");
+        return;
+      }
+
+      if (lower.endsWith(".xlsx")) {
+        const sheetRows = await readSheet(file);
+        if (!Array.isArray(sheetRows) || sheetRows.length < 2) {
+          notify("error", "The uploaded .xlsx sheet must contain a header row and at least one data row.");
+          return;
+        }
+        const headers = sheetRows[0].map((cell) => String(cell ?? "").trim());
+        if (headers.length > MAX_UPLOAD_COLS) {
+          notify("error", `Spreadsheet exceeds maximum limit of ${MAX_UPLOAD_COLS} columns.`);
+          return;
+        }
+        if (sheetRows.length - 1 > MAX_UPLOAD_ROWS) {
+          notify("error", `Spreadsheet exceeds maximum limit of ${MAX_UPLOAD_ROWS} rows per upload.`);
+          return;
+        }
+        const rows: Record<string, unknown>[] = [];
+        for (let rIdx = 1; rIdx < sheetRows.length; rIdx++) {
+          const cells = sheetRows[rIdx] || [];
+          const hasContent = cells.some(
+            (c) => c !== null && c !== undefined && String(c).trim() !== ""
+          );
+          if (!hasContent) continue;
+          const obj: Record<string, unknown> = {};
+          headers.forEach((h, colIdx) => {
+            if (!h || FORBIDDEN_HEADER_KEYS.has(h)) return;
+            const rawVal = cells[colIdx];
+            obj[h] =
+              rawVal === null || rawVal === undefined
+                ? ""
+                : rawVal instanceof Date
+                ? rawVal.toISOString()
+                : String(rawVal);
+          });
+          rows.push(obj);
+        }
+        if (rows.length === 0) {
+          notify("error", "No non-empty question rows found in the uploaded .xlsx file.");
+          return;
+        }
+        setImportFileName(file.name);
         setImportParsedRows(rows);
-        setImportCsvText("");
       } else {
         const text = await file.text();
+        if (text.includes("\u0000")) {
+          notify("error", "Uploaded CSV contains invalid binary data.");
+          return;
+        }
+        setImportFileName(file.name);
         setImportCsvText(text);
-        setImportParsedRows(null);
       }
     } catch {
       notify("error", "Could not parse the uploaded file. Please use valid CSV or XLSX.");
@@ -558,6 +857,7 @@ export default function AdminPanelPage() {
         shiftId: importShiftId,
         csvText: importParsedRows ? undefined : importCsvText,
         rows: importParsedRows || undefined,
+        fileName: importFileName || undefined,
       });
       setImportPreview(res);
     } catch (err) {
@@ -575,6 +875,7 @@ export default function AdminPanelPage() {
         shiftId: importShiftId,
         csvText: importParsedRows ? undefined : importCsvText,
         rows: importParsedRows || undefined,
+        fileName: importFileName || undefined,
       });
       setImportConfirmResult(res);
       notify("success", res.message);
@@ -629,6 +930,7 @@ export default function AdminPanelPage() {
     icon: React.ComponentType<{ className?: string }>;
   }> = [
     { id: "overview", label: "Overview", icon: LayoutDashboard },
+    { id: "catalogue", label: "Exam Catalogue", icon: Layers },
     { id: "exams", label: "Examinations", icon: ClipboardList },
     { id: "questions", label: "Question Bank", icon: BookOpen },
     { id: "students", label: "Students", icon: Users },
@@ -1003,11 +1305,27 @@ export default function AdminPanelPage() {
                         <tr key={ex.id} className="hover:bg-slate-50/70">
                           <td className="px-5 py-4">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-600">
+                              {ex.categoryName ? `${ex.categoryName} • ` : ""}
                               {ex.category}
                             </span>
                             <p className="font-bold text-slate-900">{ex.name}</p>
+                            <div className="mt-1 flex flex-wrap gap-1 text-[10px] font-bold">
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
+                                {TEST_TYPE_LABELS[ex.testType] || ex.testType}
+                              </span>
+                              {ex.subjectName && (
+                                <span className="rounded bg-indigo-50 px-2 py-0.5 text-indigo-700">
+                                  {ex.subjectName}
+                                </span>
+                              )}
+                              {ex.chapterName && (
+                                <span className="rounded bg-purple-50 px-2 py-0.5 text-purple-700">
+                                  {ex.chapterName}
+                                </span>
+                              )}
+                            </div>
                             {ex.source && (
-                              <p className="text-xs text-slate-400">Source: {ex.source}</p>
+                              <p className="mt-1 text-xs text-slate-400">Source: {ex.source}</p>
                             )}
                           </td>
                           <td className="px-5 py-4 text-xs text-slate-600">
@@ -1081,6 +1399,13 @@ export default function AdminPanelPage() {
                   </table>
                 </div>
               )}
+
+              <PaginationControls
+                pagination={examsPagination}
+                loading={dataLoading}
+                onPageChange={setExamsPage}
+                itemLabel="examinations"
+              />
             </div>
           )}
 
@@ -1180,17 +1505,22 @@ export default function AdminPanelPage() {
               </div>
 
               <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-                <span>Showing {questions.length} question(s)</span>
+                <span>
+                  Showing {questions.length} of {questionsPagination?.total ?? questions.length} question(s)
+                </span>
                 <div className="flex gap-2">
                   <button
-                    onClick={loadQuestions}
+                    onClick={() => {
+                      if (questionsPage !== 1) setQuestionsPage(1);
+                      else loadQuestions();
+                    }}
                     className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-white hover:bg-slate-800"
                   >
                     <Filter className="h-3.5 w-3.5" />
                     Apply Filters
                   </button>
                   <button
-                    onClick={() =>
+                    onClick={() => {
                       setQFilters({
                         search: "",
                         subject: "",
@@ -1198,8 +1528,9 @@ export default function AdminPanelPage() {
                         year: "",
                         difficulty: "",
                         shiftId: "",
-                      })
-                    }
+                      });
+                      setQuestionsPage(1);
+                    }}
                     className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-slate-600 hover:bg-slate-50"
                   >
                     Reset
@@ -1286,6 +1617,13 @@ export default function AdminPanelPage() {
                   ))}
                 </div>
               )}
+
+              <PaginationControls
+                pagination={questionsPagination}
+                loading={tableLoading}
+                onPageChange={setQuestionsPage}
+                itemLabel="questions"
+              />
             </div>
           )}
 
@@ -1313,7 +1651,10 @@ export default function AdminPanelPage() {
                     />
                   </div>
                   <button
-                    onClick={loadStudents}
+                    onClick={() => {
+                      if (studentsPage !== 1) setStudentsPage(1);
+                      else loadStudents();
+                    }}
                     className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
                   >
                     Search
@@ -1363,6 +1704,13 @@ export default function AdminPanelPage() {
                   </table>
                 </div>
               )}
+
+              <PaginationControls
+                pagination={studentsPagination}
+                loading={tableLoading}
+                onPageChange={setStudentsPage}
+                itemLabel="students"
+              />
             </div>
           )}
 
@@ -1396,7 +1744,7 @@ export default function AdminPanelPage() {
                   className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 >
                   <option value="">All Examination Papers</option>
-                  {exams.map((ex) => (
+                  {examShiftOptions.map((ex) => (
                     <option key={ex.id} value={ex.id}>
                       {ex.category} — {ex.name} ({ex.year})
                     </option>
@@ -1419,7 +1767,10 @@ export default function AdminPanelPage() {
                   className="rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
                 <button
-                  onClick={loadResults}
+                  onClick={() => {
+                    if (resultsPage !== 1) setResultsPage(1);
+                    else loadResults();
+                  }}
                   className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
                 >
                   Filter Results
@@ -1480,6 +1831,175 @@ export default function AdminPanelPage() {
                   </table>
                 </div>
               )}
+
+              <PaginationControls
+                pagination={resultsPagination}
+                loading={tableLoading}
+                onPageChange={setResultsPage}
+                itemLabel="results"
+              />
+            </div>
+          )}
+
+          {/* ================= EXAM CATALOGUE TAB ================= */}
+          {activeTab === "catalogue" && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-lg font-black text-slate-900">
+                    Multi-Exam Categories, Catalogue & Syllabus
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Manage exam categories, add/edit exams, activate/deactivate visibility, and configure exam subjects & chapters.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2.5">
+                  <button
+                    onClick={() => setCatModalOpen(true)}
+                    className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add Category
+                  </button>
+                  <button
+                    onClick={openAddCatalogExamModal}
+                    className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Add Exam
+                  </button>
+                </div>
+              </div>
+
+              {/* Categories Bar */}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={() => setCatalogueCategoryFilter("")}
+                  className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
+                    !catalogueCategoryFilter
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200 bg-white text-slate-700"
+                  }`}
+                >
+                  All Categories ({catalogExams.length})
+                </button>
+                {adminCategories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    onClick={() => setCatalogueCategoryFilter(cat.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
+                      catalogueCategoryFilter === cat.id
+                        ? "bg-indigo-600 text-white"
+                        : "border border-slate-200 bg-white text-slate-700"
+                    }`}
+                  >
+                    <span>{cat.name}</span>
+                    <span className="opacity-75">({cat.examCount})</span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    type="text"
+                    value={catalogueSearch}
+                    onChange={(e) => setCatalogueSearch(e.target.value)}
+                    placeholder="Filter exams in catalogue..."
+                    className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-slate-100 bg-slate-50 text-xs font-bold uppercase text-slate-500">
+                    <tr>
+                      <th className="px-5 py-3.5">Exam & Slug</th>
+                      <th className="px-5 py-3.5">Category</th>
+                      <th className="px-5 py-3.5">Default Blueprint</th>
+                      <th className="px-5 py-3.5">Syllabus</th>
+                      <th className="px-5 py-3.5">Status</th>
+                      <th className="px-5 py-3.5 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {catalogExams
+                      .filter(
+                        (ex) =>
+                          (!catalogueCategoryFilter ||
+                            ex.categoryId === catalogueCategoryFilter) &&
+                          (!catalogueSearch.trim() ||
+                            `${ex.displayName} ${ex.name} ${ex.categoryName}`
+                              .toLowerCase()
+                              .includes(catalogueSearch.trim().toLowerCase()))
+                      )
+                      .map((ex) => (
+                        <tr key={ex.id} className="hover:bg-slate-50/70">
+                          <td className="px-5 py-3.5">
+                            <p className="font-bold text-slate-900">{ex.displayName}</p>
+                            <p className="font-mono text-[11px] text-slate-400">
+                              /{ex.slug}
+                            </p>
+                          </td>
+                          <td className="px-5 py-3.5 text-xs font-bold text-indigo-700">
+                            {ex.categoryName}
+                          </td>
+                          <td className="px-5 py-3.5 text-xs text-slate-600">
+                            <p>{ex.defaultDurationMinutes} min</p>
+                            <p>
+                              +{ex.defaultPositiveMarks} / {ex.defaultNegativeMarks}
+                            </p>
+                          </td>
+                          <td className="px-5 py-3.5 text-xs text-slate-600">
+                            <button
+                              onClick={() => {
+                                setSyllabusExamId(ex.id);
+                                setNewChapterTargetSubId(ex.subjects[0]?.id || "");
+                              }}
+                              className="rounded-lg bg-slate-100 px-2.5 py-1 font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700"
+                            >
+                              {ex.subjects.length} Subjects • {ex.paperCount} Papers
+                            </button>
+                          </td>
+                          <td className="px-5 py-3.5">
+                            <span
+                              className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold ${
+                                ex.isActive
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                  : "border-slate-200 bg-slate-100 text-slate-500"
+                              }`}
+                            >
+                              {ex.isActive ? "Active" : "Inactive"}
+                            </span>
+                          </td>
+                          <td className="px-5 py-3.5 text-right">
+                            <div className="inline-flex gap-2">
+                              <button
+                                onClick={() => openEditCatalogExamModal(ex)}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => handleToggleCatalogExamActive(ex)}
+                                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold ${
+                                  ex.isActive
+                                    ? "bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100"
+                                    : "bg-emerald-600 text-white hover:bg-emerald-700"
+                                }`}
+                              >
+                                <Power className="h-3 w-3" />
+                                {ex.isActive ? "Deactivate" : "Activate"}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 
@@ -1564,6 +2084,15 @@ export default function AdminPanelPage() {
                     </table>
                   </div>
                 )}
+
+                <div className="mt-4">
+                  <PaginationControls
+                    pagination={auditPagination}
+                    loading={tableLoading}
+                    onPageChange={setAuditPage}
+                    itemLabel="audit logs"
+                  />
+                </div>
               </section>
             </div>
           )}
@@ -1590,36 +2119,123 @@ export default function AdminPanelPage() {
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-600">
-                    Examination Category
+                    Target Exam (Catalogue)
                   </label>
                   <select
-                    value={examForm.category}
-                    onChange={(e) =>
-                      setExamForm((p) => ({ ...p, category: e.target.value }))
-                    }
+                    value={examForm.examId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      const found = catalogExams.find((x) => x.id === nextId);
+                      setExamForm((p) => ({
+                        ...p,
+                        examId: nextId,
+                        category: found?.displayName || found?.name || p.category,
+                        subjectId: "",
+                        chapterId: "",
+                        ...(found && !editingExam
+                          ? {
+                              durationMinutes: String(found.defaultDurationMinutes),
+                              positiveMarks: String(found.defaultPositiveMarks),
+                              negativeMarks: String(found.defaultNegativeMarks),
+                            }
+                          : {}),
+                      }));
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
                   >
-                    {EXAM_CATEGORIES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
+                    {catalogExams.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        [{ex.categoryName}] {ex.displayName}
                       </option>
                     ))}
                   </select>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-600">
-                    Paper / Shift Name
+                    Test Mode Type
                   </label>
-                  <input
-                    required
-                    type="text"
-                    placeholder="e.g. 24 Jan - Shift 1"
-                    value={examForm.name}
-                    onChange={(e) => setExamForm((p) => ({ ...p, name: e.target.value }))}
+                  <select
+                    value={examForm.testType}
+                    onChange={(e) =>
+                      setExamForm((p) => ({
+                        ...p,
+                        testType: e.target.value as PaperTestType,
+                      }))
+                    }
                     className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
-                  />
+                  >
+                    {(Object.keys(TEST_TYPE_LABELS) as PaperTestType[]).map((tt) => (
+                      <option key={tt} value={tt}>
+                        {TEST_TYPE_LABELS[tt]}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Paper / Shift Title
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="e.g. RRB NTPC CBT-1 Full Mock #1"
+                  value={examForm.name}
+                  onChange={(e) => setExamForm((p) => ({ ...p, name: e.target.value }))}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              {selectedPaperExamObj && selectedPaperExamObj.subjects.length > 0 && (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Subject Tag (Optional / For Subject-Wise)
+                    </label>
+                    <select
+                      value={examForm.subjectId}
+                      onChange={(e) =>
+                        setExamForm((p) => ({
+                          ...p,
+                          subjectId: e.target.value,
+                          chapterId: "",
+                        }))
+                      }
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    >
+                      <option value="">All / Multi-Subject</option>
+                      {selectedPaperExamObj.subjects.map((sub) => (
+                        <option key={sub.id} value={sub.id}>
+                          {sub.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-slate-600">
+                      Chapter Tag (Optional / For Chapter-Wise)
+                    </label>
+                    <select
+                      value={examForm.chapterId}
+                      onChange={(e) =>
+                        setExamForm((p) => ({ ...p, chapterId: e.target.value }))
+                      }
+                      disabled={!examForm.subjectId}
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50"
+                    >
+                      <option value="">All / No Specific Chapter</option>
+                      {selectedPaperExamObj.subjects
+                        .find((s) => s.id === examForm.subjectId)
+                        ?.chapters.map((ch) => (
+                          <option key={ch.id} value={ch.id}>
+                            {ch.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+              )}
 
               <div className="grid gap-4 sm:grid-cols-3">
                 <div>
@@ -1816,7 +2432,19 @@ export default function AdminPanelPage() {
                     onChange={(e) => setQForm((p) => ({ ...p, subject: e.target.value }))}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
                   >
-                    {SUBJECT_OPTIONS.map((s) => (
+                    {Array.from(
+                      new Set([
+                        ...(catalogExams
+                          .find(
+                            (cx) =>
+                              cx.id ===
+                              exams.find((sh) => sh.id === qForm.shiftId)?.examId
+                          )
+                          ?.subjects.map((sub) => sub.name) || []),
+                        ...SUBJECT_OPTIONS,
+                        ...(qForm.subject ? [qForm.subject] : []),
+                      ])
+                    ).map((s) => (
                       <option key={s} value={s}>
                         {s}
                       </option>
@@ -2055,9 +2683,9 @@ export default function AdminPanelPage() {
             <p className="text-base font-bold text-slate-900">
               {previewQuestion.questionText}
             </p>
-            {previewQuestion.imageUrl && (
+            {getSafeImageSrc(previewQuestion.imageUrl, true) && (
               <img
-                src={previewQuestion.imageUrl}
+                src={getSafeImageSrc(previewQuestion.imageUrl, true)!}
                 alt="Question diagram"
                 className="mt-3 max-h-56 rounded-xl border border-slate-200 object-contain"
               />
@@ -2193,11 +2821,11 @@ export default function AdminPanelPage() {
 
               <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4">
                 <label className="mb-2 block text-xs font-bold text-slate-700">
-                  Upload .CSV or .XLSX / .XLS File
+                  Upload .CSV or .XLSX File (max 2 MB, 500 rows)
                 </label>
                 <input
                   type="file"
-                  accept=".csv,.xlsx,.xls"
+                  accept=".csv,.xlsx"
                   onChange={handleFileUpload}
                   className="block w-full text-xs text-slate-600 file:mr-4 file:rounded-xl file:border-0 file:bg-indigo-600 file:px-4 file:py-2 file:text-xs file:font-bold file:text-white hover:file:bg-indigo-700"
                 />
@@ -2329,6 +2957,363 @@ export default function AdminPanelPage() {
                   </div>
                 </div>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= ADD CATEGORY MODAL ================= */}
+      {catModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-900">Add Exam Category</h3>
+              <button
+                onClick={() => setCatModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleCreateCategory} className="space-y-4 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Category Name
+                </label>
+                <input
+                  required
+                  type="text"
+                  placeholder="e.g. Medical / Management"
+                  value={newCategoryName}
+                  onChange={(e) => setNewCategoryName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Description
+                </label>
+                <input
+                  type="text"
+                  placeholder="Short description..."
+                  value={newCategoryDesc}
+                  onChange={(e) => setNewCategoryDesc(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCatModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                >
+                  Create Category
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= ADD / EDIT CATALOG EXAM MODAL ================= */}
+      {catalogExamModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-900">
+                {editingCatalogExam ? "Edit Exam in Catalogue" : "Add New Exam"}
+              </h3>
+              <button
+                onClick={() => setCatalogExamModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <form onSubmit={handleSaveCatalogExam} className="space-y-4 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Category
+                </label>
+                <select
+                  required
+                  value={catalogExamForm.categoryId}
+                  onChange={(e) =>
+                    setCatalogExamForm((p) => ({ ...p, categoryId: e.target.value }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                >
+                  <option value="">Select category...</option>
+                  {adminCategories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Internal Exam Name
+                  </label>
+                  <input
+                    required
+                    type="text"
+                    placeholder="e.g. RRB JE"
+                    value={catalogExamForm.name}
+                    onChange={(e) =>
+                      setCatalogExamForm((p) => ({ ...p, name: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Display Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. RRB JE CBT"
+                    value={catalogExamForm.displayName}
+                    onChange={(e) =>
+                      setCatalogExamForm((p) => ({
+                        ...p,
+                        displayName: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  Description
+                </label>
+                <input
+                  type="text"
+                  placeholder="Exam overview..."
+                  value={catalogExamForm.description}
+                  onChange={(e) =>
+                    setCatalogExamForm((p) => ({ ...p, description: e.target.value }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Default Duration (m)
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    min={5}
+                    max={360}
+                    value={catalogExamForm.defaultDurationMinutes}
+                    onChange={(e) =>
+                      setCatalogExamForm((p) => ({
+                        ...p,
+                        defaultDurationMinutes: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Default (+)
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    step="0.05"
+                    value={catalogExamForm.defaultPositiveMarks}
+                    onChange={(e) =>
+                      setCatalogExamForm((p) => ({
+                        ...p,
+                        defaultPositiveMarks: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-600">
+                    Default (-)
+                  </label>
+                  <input
+                    required
+                    type="number"
+                    step="0.05"
+                    max={0}
+                    value={catalogExamForm.defaultNegativeMarks}
+                    onChange={(e) =>
+                      setCatalogExamForm((p) => ({
+                        ...p,
+                        defaultNegativeMarks: e.target.value,
+                      }))
+                    }
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
+                  />
+                </div>
+              </div>
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={catalogExamForm.isActive}
+                  onChange={(e) =>
+                    setCatalogExamForm((p) => ({ ...p, isActive: e.target.checked }))
+                  }
+                />
+                <span>Exam is Active and visible in student hub</span>
+              </label>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCatalogExamModalOpen(false)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={catalogExamSubmitting}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                >
+                  {catalogExamSubmitting
+                    ? "Saving..."
+                    : editingCatalogExam
+                    ? "Update Exam"
+                    : "Create Exam"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MANAGE SUBJECTS & CHAPTERS MODAL ================= */}
+      {syllabusExam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  Manage Subjects & Chapters — {syllabusExam.displayName}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Configure syllabus subjects and chapters for Subject-Wise & Chapter-Wise tests.
+                </p>
+              </div>
+              <button
+                onClick={() => setSyllabusExamId(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAddSubject} className="mb-5 flex gap-2">
+              <input
+                type="text"
+                placeholder="New subject name (e.g. Thermodynamics)..."
+                value={newSubjectName}
+                onChange={(e) => setNewSubjectName(e.target.value)}
+                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Add Subject
+              </button>
+            </form>
+
+            {syllabusExam.subjects.length > 0 && (
+              <form
+                onSubmit={handleAddChapter}
+                className="mb-5 flex flex-wrap gap-2 rounded-2xl border border-slate-100 bg-slate-50 p-3"
+              >
+                <select
+                  value={newChapterTargetSubId}
+                  onChange={(e) => setNewChapterTargetSubId(e.target.value)}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold outline-none"
+                >
+                  <option value="">Select Subject...</option>
+                  {syllabusExam.subjects.map((sub) => (
+                    <option key={sub.id} value={sub.id}>
+                      {sub.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  type="text"
+                  placeholder="New chapter name..."
+                  value={newChapterName}
+                  onChange={(e) => setNewChapterName(e.target.value)}
+                  className="flex-1 min-w-48 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500"
+                />
+                <button
+                  type="submit"
+                  className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  Add Chapter
+                </button>
+              </form>
+            )}
+
+            <div className="space-y-3">
+              {syllabusExam.subjects.map((sub) => (
+                <div
+                  key={sub.id}
+                  className="rounded-2xl border border-slate-200 p-4 space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="font-bold text-slate-900 text-sm">{sub.name}</p>
+                    <button
+                      onClick={() =>
+                        deleteAdminExamSubject(sub.id)
+                          .then(() => loadAllCoreData())
+                          .catch((err) => notify("error", err.message))
+                      }
+                      className="text-xs font-bold text-rose-600 hover:underline"
+                    >
+                      Remove Subject
+                    </button>
+                  </div>
+                  {sub.chapters.length === 0 ? (
+                    <p className="text-xs text-slate-400">No chapters yet.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {sub.chapters.map((ch) => (
+                        <span
+                          key={ch.id}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700"
+                        >
+                          {ch.name}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              deleteAdminExamChapter(ch.id)
+                                .then(() => loadAllCoreData())
+                                .catch((err) => notify("error", err.message))
+                            }
+                            className="text-slate-400 hover:text-rose-600"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
           </div>
         </div>

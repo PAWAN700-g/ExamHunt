@@ -35,12 +35,20 @@ const Login = () => {
     }
 
     if (isRegistering) {
-      if (fullName.trim().length < 2) {
-        setError("Please enter your full name (at least 2 characters).");
+      const trimmedName = fullName.trim();
+      if (trimmedName.length < 2 || trimmedName.length > 80) {
+        setError("Full name must be between 2 and 80 characters.");
         return;
       }
-      if (password.length < 6) {
-        setError("Password must be at least 6 characters.");
+      if (
+        password.length < 8 ||
+        password.length > 128 ||
+        !/[a-zA-Z]/.test(password) ||
+        !/[0-9]/.test(password)
+      ) {
+        setError(
+          "Password must be 8–128 characters and include at least one letter and one number."
+        );
         return;
       }
       if (password !== confirmPassword) {

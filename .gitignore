@@ -37,3 +37,8 @@ dist/
 .idea/
 **/.idea/
 .DS_Store
+.neon
+
+# Local-only verification scripts (machine paths / environment-pinned IDs)
+scripts/run-upstash-verification.ps1
+scripts/verify-neon-migration-target.ps1

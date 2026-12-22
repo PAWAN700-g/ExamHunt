@@ -3,6 +3,7 @@
 import React, { useEffect, useState, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { getApiBaseUrl } from '../../../../../lib/apiConfig';
+import { getSafeImageSrc } from '../../../../../lib/apiClient';
 import { useTest } from '../../../../context/TestContext';
 import { LatexRenderer } from '../../../../components/LatexRenderer';
 
@@ -37,6 +38,7 @@ function SscTestWorkspaceContent() {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [submitSuccess, setSubmitSuccess] = useState<boolean>(false);
   const [submitResult, setSubmitResult] = useState<any>(null);
+  const [submitError, setSubmitError] = useState<string>('');
 
   // Per-Section Timer State (25 Mins = 1500 Seconds per section, 60 Mins Total)
   const [sectionTimeLeft, setSectionTimeLeft] = useState<Record<string, number>>({
@@ -69,6 +71,7 @@ function SscTestWorkspaceContent() {
 
   const handleFinalSubmit = async () => {
     setIsSubmitting(true);
+    setSubmitError('');
     try {
       const resData = await submitFinalExam();
       setSubmitResult(resData);
@@ -80,7 +83,7 @@ function SscTestWorkspaceContent() {
       }
     } catch (err) {
       console.error("Failed to submit SSC exam:", err);
-      alert("Failed to submit exam. Please try again.");
+      setSubmitError(err instanceof Error ? err.message : "Failed to submit exam. Please try again.");
       setShowAutoSubmitModal(false);
     } finally {
       setIsSubmitting(false);
@@ -261,7 +264,7 @@ function SscTestWorkspaceContent() {
   // Master Overall Exam Timer End
   useEffect(() => {
     if (isExamActive && examTimeLeft <= 0 && !showSubmitModal && !submitSuccess) {
-      alert("Time is up! Your exam will be submitted automatically.");
+      setShowAutoSubmitModal(true);
       handleFinalSubmit();
     }
   }, [examTimeLeft, isExamActive]);
@@ -572,17 +575,17 @@ function SscTestWorkspaceContent() {
                 <LatexRenderer text={currentQuestion.questionText} />
               </div>
 
-              {currentQuestion.imageUrl && (
+              {getSafeImageSrc(currentQuestion.imageUrl, true) && (
                 <div className="mt-3 border border-slate-800 rounded-xl p-4 bg-slate-900/80 flex justify-center shadow-inner">
                   <img 
-                    src={currentQuestion.imageUrl} 
+                    src={getSafeImageSrc(currentQuestion.imageUrl, true)!}
                     alt="Question Figure / Diagram" 
                     className="max-h-80 object-contain rounded-lg" 
                   />
                 </div>
               )}
 
-              {/* Options List (Supports rendered latex or option images) */}
+              {/* Options List (Supports rendered latex or safe option images) */}
               <div className="space-y-3 pt-2">
                 {[
                   { key: 'A', text: currentQuestion.optionA },
@@ -591,7 +594,10 @@ function SscTestWorkspaceContent() {
                   { key: 'D', text: currentQuestion.optionD }
                 ].map(({ key, text }) => {
                   const isSelected = answers[currentQuestion.id] === key;
-                  const isImageOption = text && (text.startsWith('data:image') || text.startsWith('http') || text.startsWith('/'));
+                  const safeOptionImage =
+                    text && (text.startsWith('https://') || text.startsWith('/'))
+                      ? getSafeImageSrc(text, true)
+                      : null;
 
                   return (
                     <button
@@ -609,8 +615,8 @@ function SscTestWorkspaceContent() {
                         {key}
                       </div>
                       <div className="text-sm font-medium flex-1">
-                        {isImageOption ? (
-                          <img src={text} alt={`Option ${key}`} className="max-h-24 object-contain rounded" />
+                        {safeOptionImage ? (
+                          <img src={safeOptionImage} alt={`Option ${key}`} className="max-h-24 object-contain rounded" />
                         ) : (
                           <LatexRenderer text={text} />
                         )}
@@ -856,6 +862,12 @@ function SscTestWorkspaceContent() {
                     <span className="font-bold text-slate-400">{unattemptedQuestionsCount}</span>
                   </div>
                 </div>
+
+                {submitError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                    {submitError}
+                  </div>
+                )}
 
                 <div className="flex space-x-3 pt-3">
                   <button

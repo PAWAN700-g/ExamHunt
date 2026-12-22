@@ -46,6 +46,10 @@ function ExamResultContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const attemptId = searchParams.get("attemptId") || "";
+  const returnToParam = searchParams.get("returnTo") || "";
+  const backUrl = returnToParam.startsWith("/pages/dashboard")
+    ? returnToParam
+    : "/pages/dashboard/jee-mains?type=mains";
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -260,6 +264,13 @@ function ExamResultContent() {
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
+              onClick={() => router.push("/pages/dashboard/weak-questions")}
+              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold px-4 py-3 text-sm transition cursor-pointer"
+            >
+              <span>Review Weak Questions</span>
+            </button>
+            <button
+              type="button"
               onClick={() => router.push("/profile")}
               className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold px-5 py-3 text-sm transition cursor-pointer"
             >
@@ -268,10 +279,10 @@ function ExamResultContent() {
             </button>
             <button
               type="button"
-              onClick={() => router.push("/pages/dashboard/jee-mains?type=mains")}
+              onClick={() => router.push(backUrl)}
               className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold px-5 py-3 text-sm shadow-sm transition cursor-pointer"
             >
-              <span>Back to JEE Mains Workspace</span>
+              <span>{returnToParam ? "Back to Exam Dashboard" : "Back to JEE Mains Workspace"}</span>
             </button>
           </div>
         </section>

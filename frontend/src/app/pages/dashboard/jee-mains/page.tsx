@@ -394,7 +394,7 @@ function JeeExamPageContent() {
               ? 2
               : janShifts.length + aprShifts.length;
 
-            const totalAttempts =
+            const sessionCount =
               (janShifts.length > 0 ? 1 : 0) +
               (aprShifts.length > 0 ? 1 : 0);
 
@@ -449,7 +449,7 @@ function JeeExamPageContent() {
                         </span>
 
                         <span>
-                          {totalAttempts} Attempts
+                          {sessionCount} {sessionCount === 1 ? "Session" : "Sessions"}
                         </span>
 
                       </div>

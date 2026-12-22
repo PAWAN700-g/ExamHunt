@@ -23,6 +23,14 @@ enum ExamStatus {
   ARCHIVED
 }
 
+enum PaperTestType {
+  FULL_LENGTH
+  SECTIONAL
+  SUBJECT_WISE
+  CHAPTER_WISE
+  PREVIOUS_YEAR
+}
+
 // 1. User & Profile Models
 model User {
   id           String          @id @default(uuid())
@@ -33,11 +41,13 @@ model User {
   isActive     Boolean         @default(true)
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
-  profiles     Profile?
-  testAttempts TestAttempt[]
-  auditLogs    AdminAuditLog[]
+  profiles       Profile?
+  testAttempts   TestAttempt[]
+  auditLogs      AdminAuditLog[]
+  savedQuestions SavedQuestion[]
+  revisionItems  RevisionItem[]
 
-  @@index([role])
+  @@index([role, createdAt])
 }
 
 model Profile {
@@ -46,6 +56,7 @@ model Profile {
   user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   fullName       String
   targetExam     String    @default("JEE Mains")
+  targetExamDate DateTime?
   age            Int?
   school         String?
   avatarUrl      String?
@@ -56,10 +67,71 @@ model Profile {
 }
 
 // 2. Exam Structure Models
+model ExamCategory {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  orderIndex  Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  exams       Exam[]
+
+  @@index([isActive, orderIndex])
+}
+
 model Exam {
-  id     String  @id @default(uuid())
-  name   String  @unique
-  shifts Shift[]
+  id                     String        @id @default(uuid())
+  name                   String        @unique
+  slug                   String?       @unique
+  displayName            String?
+  categoryId             String?
+  category               ExamCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  description            String?
+  isActive               Boolean       @default(true)
+  defaultDurationMinutes Int           @default(60)
+  defaultPositiveMarks   Float         @default(4)
+  defaultNegativeMarks   Float         @default(-1)
+  orderIndex             Int           @default(0)
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @default(now()) @updatedAt
+  subjects               ExamSubject[]
+  chapters               ExamChapter[]
+  shifts                 Shift[]
+
+  @@index([categoryId, isActive])
+}
+
+model ExamSubject {
+  id         String        @id @default(uuid())
+  examId     String
+  exam       Exam          @relation(fields: [examId], references: [id], onDelete: Cascade)
+  name       String
+  orderIndex Int           @default(0)
+  isActive   Boolean       @default(true)
+  createdAt  DateTime      @default(now())
+  chapters   ExamChapter[]
+  shifts     Shift[]
+
+  @@unique([examId, name])
+  @@index([examId, isActive])
+}
+
+model ExamChapter {
+  id         String      @id @default(uuid())
+  examId     String
+  exam       Exam        @relation(fields: [examId], references: [id], onDelete: Cascade)
+  subjectId  String
+  subject    ExamSubject @relation(fields: [subjectId], references: [id], onDelete: Cascade)
+  name       String
+  orderIndex Int         @default(0)
+  isActive   Boolean     @default(true)
+  createdAt  DateTime    @default(now())
+  shifts     Shift[]
+
+  @@unique([subjectId, name])
+  @@index([examId, subjectId, isActive])
 }
 
 model Shift {
@@ -70,6 +142,11 @@ model Shift {
   date            DateTime
   year            Int           @default(2026)
   session         String        @default("January Attempt")
+  testType        PaperTestType @default(FULL_LENGTH)
+  subjectId       String?
+  examSubject     ExamSubject?  @relation(fields: [subjectId], references: [id], onDelete: SetNull)
+  chapterId       String?
+  examChapter     ExamChapter?  @relation(fields: [chapterId], references: [id], onDelete: SetNull)
   durationMinutes Int           @default(180)
   maxMarks        Float         @default(300)
   positiveMarks   Float         @default(4)
@@ -84,6 +161,8 @@ model Shift {
   @@unique([examId, name])
   @@index([examId])
   @@index([status, year])
+  @@index([examId, status, testType])
+  @@index([status, year, date])
 }
 
 model Question {
@@ -104,8 +183,10 @@ model Question {
   explanation   String?  @db.Text
   positiveMarks Float    @default(4)
   negativeMarks Float    @default(-1)
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  savedBy       SavedQuestion[]
+  revisionItems RevisionItem[]
 
   @@index([shiftId, subject])
   @@index([subject, topic, difficulty])
@@ -131,7 +212,8 @@ model TestAttempt {
   updatedAt        DateTime      @updatedAt
 
   @@index([userId, shiftId, status])
-  @@index([userId, submittedAt])
+  @@index([userId, status, submittedAt])
+  @@index([status, submittedAt])
   @@index([shiftId])
 }
 
@@ -163,4 +245,36 @@ model AdminAuditLog {
 
   @@index([adminId, createdAt])
   @@index([action, createdAt])
+}
+
+// 6. Student Saved Questions (Bookmarks) & Daily Revision
+model SavedQuestion {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId String
+  question   Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@unique([userId, questionId])
+  @@index([userId, createdAt])
+}
+
+model RevisionItem {
+  id             String    @id @default(uuid())
+  userId         String
+  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questionId     String
+  question       Question  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  source         String    @default("MANUAL")
+  intervalDays   Int       @default(1)
+  reviewCount    Int       @default(0)
+  lastReviewedAt DateTime?
+  nextReviewDate DateTime  @default(now())
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([userId, questionId])
+  @@index([userId, nextReviewDate])
 }

@@ -1,4 +1,4 @@
-import { apiRequest, getAuthToken } from "./apiClient";
+import { apiRequest, getAuthToken, type PaginationMeta } from "./apiClient";
 
 export type StreakData = {
   currentStreak: number;
@@ -13,6 +13,8 @@ export type UserProfile = {
   email: string;
   fullName: string;
   targetExam: string;
+  targetExamDate?: string | null;
+  daysRemaining?: number | null;
   age: number | null;
   school: string;
   avatarUrl: string | null;
@@ -49,7 +51,9 @@ export async function fetchProfile(): Promise<UserProfile> {
 }
 
 export async function updateProfile(
-  data: Partial<Pick<UserProfile, "fullName" | "targetExam" | "age" | "school">>
+  data: Partial<
+    Pick<UserProfile, "fullName" | "targetExam" | "targetExamDate" | "age" | "school">
+  >
 ): Promise<UserProfile> {
   const result = await apiRequest<{ profile: UserProfile }>("/api/profile", {
     method: "PATCH",
@@ -63,12 +67,36 @@ export async function updateProfile(
 export const EXAM_OPTIONS = [
   "JEE Mains",
   "JEE Advanced",
-  "NEET",
   "SSC CGL",
-  "SSC CHSL",
-  "UPSC",
-  "GATE",
-  "Other",
+  "SSC GD Constable",
+  "SSC MTS",
+  "SSC CPO",
+  "RRB NTPC",
+  "RRB Group D",
+  "RRB ALP",
+  "IBPS PO",
+  "IBPS Clerk",
+  "SBI PO",
+  "SBI Clerk",
+  "Agniveer Army",
+  "Agniveer Navy",
+  "Agniveer Air Force",
+  "NDA",
+  "CDS",
+  "AFCAT",
+  "CAPF Assistant Commandant",
+  "UP Police Constable and SI",
+  "Bihar Police Constable and SI",
+  "Rajasthan Police Constable and SI",
+  "Delhi Police",
+  "MP Police Constable and SI",
+  "Haryana Police Constable and SI",
+  "CTET",
+  "State TETs",
+  "CUET",
+  "UP Lekhpal",
+  "Patwari",
+  "State PSC Prelims",
 ];
 
 export type TestAttemptItem = {
@@ -98,10 +126,17 @@ export type PerformanceSummary = {
   overallMaxScore: number;
   totalTestsTaken: number;
   averagePercentage: number;
+  availableExams?: string[];
   attempts: TestAttemptItem[];
+  pagination?: PaginationMeta;
 };
 
-export async function fetchTestPerformance(): Promise<PerformanceSummary> {
+export async function fetchTestPerformance(params?: {
+  page?: number;
+  limit?: number;
+  sort?: "asc" | "desc";
+  exam?: string;
+}): Promise<PerformanceSummary> {
   if (!getAuthToken()) {
     return {
       highestScoresByExam: {},
@@ -112,9 +147,16 @@ export async function fetchTestPerformance(): Promise<PerformanceSummary> {
     };
   }
 
+  const qs = new URLSearchParams();
+  if (params?.page) qs.set("page", String(params.page));
+  if (params?.limit) qs.set("limit", String(params.limit));
+  if (params?.sort) qs.set("sort", params.sort);
+  if (params?.exam && params.exam !== "All") qs.set("exam", params.exam);
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+
   try {
     const result = await apiRequest<{ performance: PerformanceSummary }>(
-      "/api/profile/attempts",
+      `/api/profile/attempts${suffix}`,
       {
         method: "GET",
         auth: true,
@@ -123,13 +165,7 @@ export async function fetchTestPerformance(): Promise<PerformanceSummary> {
     return result.performance;
   } catch (err) {
     console.warn("Unable to load test performance:", err);
-    return {
-      highestScoresByExam: {},
-      overallMaxScore: 0,
-      totalTestsTaken: 0,
-      averagePercentage: 0,
-      attempts: [],
-    };
+    throw err;
   }
 }
 

@@ -29,20 +29,16 @@ async function protect(req, res, next) {
         .json({ error: "Access denied. Authentication token is empty." });
     }
 
-    try {
-      const revoked = await redisClient.get(`revoked_token:${token}`);
-      if (revoked) {
-        return res
-          .status(401)
-          .json({ error: "Session has been logged out. Please sign in again." });
-      }
-    } catch (cacheErr) {
-      console.warn("Token revocation check warning:", cacheErr.message);
-    }
-
-    const decoded = jwt.verify(token, getJwtSecret());
+    const decoded = jwt.verify(token, getJwtSecret(), { algorithms: ["HS256"] });
     if (!decoded || !decoded.userId) {
       return res.status(401).json({ error: "Invalid token payload." });
+    }
+
+    const revoked = await redisClient.isTokenRevoked(token);
+    if (revoked) {
+      return res
+        .status(401)
+        .json({ error: "Session has been logged out. Please sign in again." });
     }
 
     const user = await prisma.user.findUnique({
@@ -72,6 +68,11 @@ async function protect(req, res, next) {
 
     return next();
   } catch (error) {
+    if (error && (error.name === "RedisUnavailableError" || error.status === 503)) {
+      return res.status(503).json({
+        error: "Authentication service temporarily unavailable. Please try again shortly.",
+      });
+    }
     if (error.name === "TokenExpiredError") {
       return res
         .status(401)

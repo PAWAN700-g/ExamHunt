@@ -62,14 +62,12 @@ function SscCglDashboardContent() {
     fetchDbShifts();
   }, []);
 
-  const handleStartExam = (name: string, year: number, shiftId?: string) => {
-    if (shiftId) {
-      router.push(
-        `/pages/dashboard/ssc-cgl/workspace?shiftId=${shiftId}&name=${encodeURIComponent(name)}&year=${year}`
-      );
-    } else {
-      alert(`Launching Mock Exam...\nSSC CGL Year: ${year}\nTarget: ${name}\n\n(Select a live database shift to start full evaluation)`);
-    }
+  const handleStartExam = (shiftId: string) => {
+    router.push(
+      `/pages/dashboard/jee-mains/instructions?shiftId=${encodeURIComponent(
+        shiftId
+      )}&returnTo=${encodeURIComponent("/pages/dashboard/exam?slug=ssc-cgl")}`
+    );
   };
 
   const getShiftsForYear = (year: number) => {
@@ -78,24 +76,15 @@ function SscCglDashboardContent() {
       return shiftDate.getUTCFullYear() === year || shift.name.includes(year.toString());
     });
 
-    const combined: { name: string; id?: string; isDb?: boolean }[] = [];
-
-    matchingDbShifts.forEach((shift: any) => {
-      combined.push({
-        name: shift.name,
-        id: shift.id,
-        isDb: true
-      });
-    });
-
-    if (year === 2024 && !combined.some(c => c.name.includes("9 Sep"))) {
-      combined.push({
-        name: "9 Sep 2024 - Shift 1 (100 Questions)",
-        isDb: false
-      });
-    }
-
-    return combined;
+    return matchingDbShifts.map((shift: any) => ({
+      name: shift.name,
+      id: shift.id,
+      durationMinutes: shift.durationMinutes || 60,
+      maxMarks: shift.maxMarks || 200,
+      positiveMarks: shift.positiveMarks ?? 2,
+      negativeMarks: shift.negativeMarks ?? -0.5,
+      questionCount: shift._count?.questions ?? 0,
+    }));
   };
 
   return (
@@ -119,13 +108,16 @@ function SscCglDashboardContent() {
             </div>
           </div>
 
-          <div className="hidden items-center gap-3 rounded-full border border-emerald-100 bg-emerald-50 px-4 py-2 sm:flex">
+          <button
+            onClick={() => router.push("/pages/dashboard/exam?slug=ssc-cgl")}
+            className="hidden items-center gap-3 rounded-full border border-emerald-100 bg-emerald-50 hover:bg-emerald-100 px-4 py-2 transition sm:flex"
+          >
             <span className="text-base">⚡</span>
-            <div className="leading-tight">
-              <p className="text-xs font-bold text-slate-800">Tier 1 Live Papers</p>
-              <p className="text-[10px] text-slate-500">Speed and accuracy matter.</p>
+            <div className="text-left leading-tight">
+              <p className="text-xs font-bold text-slate-800">Open Dynamic SSC CGL Hub</p>
+              <p className="text-[10px] text-slate-500">View all published categories</p>
             </div>
-          </div>
+          </button>
         </div>
       </header>
 
@@ -221,12 +213,14 @@ function SscCglDashboardContent() {
 
                 {isExpanded && (
                   <div className="border-t border-slate-100 bg-slate-50/60 p-4 sm:p-6">
-                    {shifts.length > 0 ? (
+                    {loading ? (
+                      <p className="text-center text-sm text-slate-500 py-4">Loading SSC CGL papers...</p>
+                    ) : shifts.length > 0 ? (
                       <div className="grid gap-4 md:grid-cols-2">
-                        {shifts.map((shift, idx) => (
+                        {shifts.map((shift) => (
                           <div
-                            key={shift.id || idx}
-                            onClick={() => handleStartExam(shift.name, year, shift.id)}
+                            key={shift.id}
+                            onClick={() => handleStartExam(shift.id)}
                             className="group cursor-pointer rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition-all duration-300 hover:-translate-y-0.5 hover:border-emerald-400 hover:shadow-lg"
                           >
                             <div className="flex items-center justify-between gap-4">
@@ -235,16 +229,9 @@ function SscCglDashboardContent() {
                                   <DocumentIcon className="h-5 w-5" />
                                 </div>
                                 <div>
-                                  <div className="flex items-center gap-2">
-                                    <p className="font-bold text-slate-800">{shift.name}</p>
-                                    {shift.isDb && (
-                                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-700 uppercase">
-                                        Live DB
-                                      </span>
-                                    )}
-                                  </div>
+                                  <p className="font-bold text-slate-800">{shift.name}</p>
                                   <p className="mt-1 text-xs text-slate-400">
-                                    100 Questions • 60 Mins • 200 Marks (+2, -0.5)
+                                    {shift.questionCount} Questions • {shift.durationMinutes} Mins • {shift.maxMarks} Marks (+{shift.positiveMarks}, {shift.negativeMarks})
                                   </p>
                                 </div>
                               </div>
@@ -258,7 +245,7 @@ function SscCglDashboardContent() {
                         ))}
                       </div>
                     ) : (
-                      <p className="text-center text-sm text-slate-500 py-4">No papers available for this year yet.</p>
+                      <p className="text-center text-sm text-slate-500 py-4">No published SSC CGL papers available for {year} yet.</p>
                     )}
                   </div>
                 )}

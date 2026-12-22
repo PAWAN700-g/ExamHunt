@@ -39,7 +39,7 @@ exports.startExamAttempt = async (req, res) => {
     const shift = await prisma.shift.findUnique({
       where: { id: shiftId },
       include: {
-        exam: { select: { id: true, name: true } },
+        exam: { select: { id: true, name: true, isActive: true } },
         questions: {
           select: { id: true, positiveMarks: true },
         },
@@ -48,7 +48,8 @@ exports.startExamAttempt = async (req, res) => {
 
     if (
       !shift ||
-      (shift.status !== "PUBLISHED" && req.user?.role !== "ADMIN") ||
+      ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
+        req.user?.role !== "ADMIN") ||
       !shift.questions ||
       shift.questions.length === 0
     ) {

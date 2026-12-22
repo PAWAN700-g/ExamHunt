@@ -2,6 +2,15 @@ import { getApiBaseUrl } from "./apiConfig";
 
 export const API_BASE = getApiBaseUrl();
 
+export interface PaginationMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
 export type AuthUser = {
   id: string;
   email: string;
@@ -141,6 +150,37 @@ export async function logoutUser(): Promise<void> {
   } finally {
     clearAuthSession();
   }
+}
+
+export function getSafeImageSrc(
+  rawUrl?: string | null,
+  allowRelativePath = true
+): string | null {
+  if (!rawUrl || typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 500) return null;
+  if (/[\x00-\x1f\x7f]/.test(trimmed)) return null;
+
+  if (allowRelativePath && trimmed.startsWith("/")) {
+    if (
+      trimmed.startsWith("//") ||
+      trimmed.includes("..") ||
+      trimmed.includes(":")
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "https:") {
+      return trimmed;
+    }
+  } catch {
+    // Reject malformed URLs
+  }
+  return null;
 }
 
 export async function fetchCurrentUser(): Promise<{ user: AuthUser }> {

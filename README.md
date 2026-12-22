@@ -6,7 +6,7 @@
 
 ## Tech Stack
 
-- **Frontend**: Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS v4, KaTeX, Lucide React, SheetJS (`xlsx` for bulk question imports)
+- **Frontend**: Next.js 16 (App Router, TypeScript), React 19, Tailwind CSS v4, KaTeX, Lucide React, `read-excel-file` (strictly validated CSV/XLSX imports)
 - **Backend**: Node.js, Express v5, JWT Authentication, `bcryptjs`, Nodemailer
 - **Database & ORM**: PostgreSQL 18 + Prisma ORM v7 (`@prisma/adapter-pg`)
 - **Caching**: Redis (`ioredis`) with automatic in-memory fallback for local development
@@ -49,10 +49,16 @@ Copy the template files and fill in your local values before running the app. Ne
 | `PORT` | Backend API port (default `5000`) |
 | `DATABASE_URL` | PostgreSQL connection URL used by Prisma Client & Adapter |
 | `DIRECT_URL` | Direct PostgreSQL connection URL used by Prisma CLI migrations |
+| `DB_POOL_MAX` | Optional max Postgres pool size per process (`2-50`; defaults: `15` prod / `10` dev) |
+| `DB_POOL_IDLE_MS` | Optional idle connection timeout in ms (default `30000`) |
+| `DB_CONNECT_TIMEOUT_MS` | Optional connection acquisition timeout in ms (default `10000`) |
+| `DB_SSL_REJECT_UNAUTHORIZED` | Optional Postgres TLS strictness (`true` default; set `false` only if provider requires self-signed certs) |
 | `JWT_SECRET` | Strong random signing secret (minimum 32+ characters) |
 | `JWT_EXPIRES_IN` | JWT validity duration (e.g. `7d`) |
-| `CORS_ORIGIN` | Allowed frontend origins (comma-separated, e.g. `http://localhost:3000`) |
-| `REDIS_URL` | Optional Redis connection URL (falls back cleanly to in-memory cache if absent) |
+| `CORS_ORIGIN` | Allowed frontend HTTPS origins (comma-separated; wildcard `*` rejected in production) |
+| `TRUST_PROXY_HOPS` | Reverse proxy hops (`1` default in production, disabled in development) |
+| `REDIS_URL` | Redis connection URL (**required** in production for JWT revocation & distributed rate limiting; falls back to in-memory storage in local development) |
+| `REDIS_TLS` | Set `"true"` if TLS is required on a `redis://` URL instead of `rediss://` |
 | `EMAIL_*` / `SMTP_*` | Optional email / OTP transport settings |
 | `ADMIN_BOOTSTRAP_EMAIL` | Optional temporary env var used **only** when running the local admin bootstrap script |
 

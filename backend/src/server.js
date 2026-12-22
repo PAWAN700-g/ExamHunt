@@ -1,58 +1,57 @@
 const express = require("express");
-const cors = require("cors");
 require("dotenv").config();
 
 // Fail fast if critical secrets or DB URL are missing
 if (!process.env.DATABASE_URL) {
-  console.error("❌ Fatal: DATABASE_URL is missing in backend/.env");
+  console.error("❌ Fatal: DATABASE_URL is not configured.");
   process.exit(1);
 }
 if (!process.env.JWT_SECRET) {
-  console.error("❌ Fatal: JWT_SECRET is missing in backend/.env");
+  console.error("❌ Fatal: JWT_SECRET is not configured.");
+  process.exit(1);
+}
+
+const {
+  resolveTrustProxySetting,
+  parseAndValidateCorsOrigins,
+  createCorsMiddleware,
+  createHelmetMiddleware,
+} = require("./config/security");
+const {
+  generalApiLimiter,
+  getRateLimiterMode,
+  shutdownRateLimiters,
+} = require("./middleware/rateLimiter");
+const redisClient = require("./config/redis");
+
+const isProduction = process.env.NODE_ENV === "production";
+let trustProxySetting;
+let allowedOrigins;
+try {
+  trustProxySetting = resolveTrustProxySetting(process.env);
+  allowedOrigins = parseAndValidateCorsOrigins(process.env);
+} catch (configError) {
+  console.error(`❌ Fatal security configuration error: ${configError.message}`);
   process.exit(1);
 }
 
 const app = express();
-const PORT = parseInt(process.env.PORT || "5000", 10);
+const parsedPort = parseInt(process.env.PORT || "5000", 10);
+const PORT = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 5000;
 
-// Configure CORS origins cleanly
-const allowedOrigins = (process.env.CORS_ORIGIN || "http://localhost:3000")
-  .split(",")
-  .map((o) => o.trim())
-  .filter(Boolean);
+// Configure proxy trust explicitly for Render/Railway (never permissive 'true')
+app.set("trust proxy", trustProxySetting);
 
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      // Allow same-origin / server-to-server / Capacitor mobile requests with no Origin header
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-      // Allow local LAN origins during non-production development
-      if (
-        process.env.NODE_ENV !== "production" &&
-        /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+)(:\d+)?$/.test(
-          origin
-        )
-      ) {
-        return callback(null, true);
-      }
-      return callback(new Error("Origin not allowed by CORS policy"));
-    },
-    credentials: true,
-  })
-);
+// Configure HTTP security headers via Helmet (CSP, HSTS in prod, X-Frame-Options, etc.)
+app.use(createHelmetMiddleware({ isProduction }));
 
-// Basic security headers
-app.use((req, res, next) => {
-  res.setHeader("X-Content-Type-Options", "nosniff");
-  res.setHeader("X-Frame-Options", "DENY");
-  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  next();
-});
+// Strict CORS allowlist (HTTPS-only explicit origins in production; localhost/LAN in dev)
+app.use(createCorsMiddleware({ allowedOrigins, isProduction }));
 
 app.use(express.json({ limit: "1mb" }));
+
+// General API rate limit (excludes strict endpoint-limited auth/contact POST routes & OPTIONS)
+app.use("/api", generalApiLimiter);
 
 // Mount API routes
 const authRoutes = require("./routes/authRoutes");
@@ -61,6 +60,9 @@ const testRoutes = require("./routes/testRoutes");
 const profileRoutes = require("./routes/profileRoutes");
 const contactRoutes = require("./routes/contactRoutes");
 const adminRoutes = require("./routes/adminRoutes");
+const studentRoutes = require("./routes/studentRoutes");
+const prisma = require("./lib/prisma");
+const { ensureExamCatalog } = require("./config/examCatalogSeed");
 
 app.use("/api/auth", authRoutes);
 app.use("/api/exams", examRoutes);
@@ -68,13 +70,19 @@ app.use("/api/test", testRoutes);
 app.use("/api/profile", profileRoutes);
 app.use("/api/contact", contactRoutes);
 app.use("/api/admin", adminRoutes);
+app.use("/api/student", studentRoutes);
 
-// Health check route
-app.get("/health", (req, res) => {
-  res.json({
+// Health check route (verifies PostgreSQL connectivity without exposing connection details)
+app.get("/health", async (req, res) => {
+  const dbHealth = await prisma.checkDatabaseHealth();
+  const statusCode = dbHealth.healthy ? 200 : 503;
+  return res.status(statusCode).json({
     service: "ExamHunt API",
-    status: "Server is running smoothly!",
+    status: dbHealth.healthy ? "Server is running smoothly!" : "Database connectivity degraded.",
     environment: process.env.NODE_ENV || "development",
+    databaseStatus: dbHealth.healthy ? "connected" : "unavailable",
+    redisStatus: redisClient.getRedisStatus(),
+    rateLimitStore: getRateLimiterMode(),
   });
 });
 
@@ -95,15 +103,91 @@ app.use((err, req, res, next) => {
   });
 });
 
-const server = app.listen(PORT, "0.0.0.0", () => {
-  console.log(`ExamHunt API running on port ${PORT}`);
-});
+function sanitizeStartupError(err) {
+  const code = err?.code ? ` (${err.code})` : "";
+  const raw = String(err?.message || "Unknown startup error")
+    .replace(/postgres(?:ql)?:\/\/[^\s]+/gi, "[REDACTED_DB_URL]")
+    .replace(/rediss?:\/\/[^\s]+/gi, "[REDACTED_REDIS_URL]");
+  return `${raw.split(/\r?\n/)[0]}${code}`;
+}
 
-server.on("error", (err) => {
-  if (err.code === "EADDRINUSE") {
-    console.error(`❌ Error: Port ${PORT} is already in use by another process.`);
+let server = null;
+let isShuttingDown = false;
+
+async function cleanupResources() {
+  shutdownRateLimiters();
+  await Promise.allSettled([
+    redisClient.shutdownRedis(),
+    prisma.closeDatabaseConnections(),
+  ]);
+}
+
+async function gracefulShutdown(signal) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`Received ${signal}; shutting down ExamHunt API gracefully...`);
+
+  const forceTimer = setTimeout(() => {
+    console.error("Forced exit after shutdown timeout.");
     process.exit(1);
-  } else {
-    console.error("❌ Server Error:", err);
+  }, 10000);
+  if (typeof forceTimer.unref === "function") forceTimer.unref();
+
+  if (!server) {
+    await cleanupResources();
+    process.exit(0);
+    return;
   }
-});
+
+  server.close(async () => {
+    await cleanupResources();
+    process.exit(0);
+  });
+  if (typeof server.closeIdleConnections === "function") {
+    server.closeIdleConnections();
+  }
+}
+
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+
+async function startServer() {
+  try {
+    const dbHealth = await prisma.checkDatabaseHealth();
+    if (!dbHealth.healthy) {
+      console.error("❌ Fatal: PostgreSQL connectivity check failed during startup.");
+      await cleanupResources();
+      process.exit(1);
+      return;
+    }
+
+    await ensureExamCatalog(prisma);
+
+    if (isShuttingDown) {
+      await cleanupResources();
+      return;
+    }
+
+    server = app.listen(PORT, "0.0.0.0", () => {
+      console.log(
+        `ExamHunt API running on port ${PORT} (trustProxy=${trustProxySetting}, rateLimitStore=${getRateLimiterMode()})`
+      );
+    });
+
+    server.on("error", async (err) => {
+      if (err.code === "EADDRINUSE") {
+        console.error(`❌ Error: Port ${PORT} is already in use by another process.`);
+      } else {
+        console.error("❌ Server Error:", sanitizeStartupError(err));
+      }
+      await cleanupResources();
+      process.exit(1);
+    });
+  } catch (err) {
+    console.error(`❌ Fatal startup error: ${sanitizeStartupError(err)}`);
+    await cleanupResources();
+    process.exit(1);
+  }
+}
+
+startServer();

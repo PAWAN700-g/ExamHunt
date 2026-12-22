@@ -1,12 +1,71 @@
 const prisma = require("../lib/prisma");
+const { validateSafeUrl } = require("../lib/securityValidation");
+const { parsePaginationParams, buildPaginationMeta } = require("../lib/pagination");
+
+const PROFILE_LIMITS = {
+  fullNameMin: 2,
+  fullNameMax: 80,
+  schoolMax: 120,
+  targetExamMax: 60,
+  avatarUrlMax: 500,
+};
+
+function validateProfileStringField(
+  raw,
+  { fieldName, minLength = 0, maxLength, allowEmpty = false, allowNull = false }
+) {
+  if (raw === undefined) {
+    return { omitted: true };
+  }
+  if (raw === null) {
+    if (allowNull) return { omitted: false, value: null };
+    return { error: `${fieldName} must be a valid string.` };
+  }
+  if (typeof raw !== "string") {
+    return { error: `${fieldName} must be a string.` };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    if (!allowEmpty) {
+      return { error: `${fieldName} cannot be empty.` };
+    }
+    return { omitted: false, value: allowNull ? null : "" };
+  }
+  if (minLength > 0 && trimmed.length < minLength) {
+    return { error: `${fieldName} must be at least ${minLength} characters.` };
+  }
+  if (trimmed.length > maxLength) {
+    return { error: `${fieldName} must not exceed ${maxLength} characters.` };
+  }
+  return { omitted: false, value: trimmed };
+}
+
+function computeDaysRemaining(targetExamDate) {
+  if (!targetExamDate) return null;
+  const target = new Date(targetExamDate);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const todayUtc = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const targetUtc = Date.UTC(
+    target.getUTCFullYear(),
+    target.getUTCMonth(),
+    target.getUTCDate()
+  );
+  return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
+}
 
 function formatProfile(user, streakData = null) {
   const profile = user.profiles;
+  const targetExamDateIso = profile?.targetExamDate
+    ? new Date(profile.targetExamDate).toISOString().split("T")[0]
+    : null;
   return {
     id: user.id,
     email: user.email,
     fullName: profile?.fullName ?? "",
     targetExam: profile?.targetExam ?? "JEE Mains",
+    targetExamDate: targetExamDateIso,
+    daysRemaining: computeDaysRemaining(profile?.targetExamDate),
     age: profile?.age ?? null,
     school: profile?.school ?? "",
     avatarUrl: profile?.avatarUrl ?? null,
@@ -141,8 +200,45 @@ async function updateAndGetStreak(userId, forceCheckInToday = false) {
 exports.syncProfile = async (req, res) => {
   try {
     const userId = req.user.userId;
-    const rawName = typeof req.body.fullName === "string" ? req.body.fullName.trim() : "";
-    const avatarUrl = typeof req.body.avatarUrl === "string" ? req.body.avatarUrl.trim() : undefined;
+
+    const fullNameCheck = validateProfileStringField(req.body.fullName, {
+      fieldName: "fullName",
+      minLength: PROFILE_LIMITS.fullNameMin,
+      maxLength: PROFILE_LIMITS.fullNameMax,
+      allowEmpty: true,
+    });
+    if (fullNameCheck.error) {
+      return res.status(400).json({ error: fullNameCheck.error });
+    }
+
+    const schoolCheck = validateProfileStringField(req.body.school, {
+      fieldName: "school",
+      maxLength: PROFILE_LIMITS.schoolMax,
+      allowEmpty: true,
+      allowNull: true,
+    });
+    if (schoolCheck.error) {
+      return res.status(400).json({ error: schoolCheck.error });
+    }
+
+    const targetExamCheck = validateProfileStringField(req.body.targetExam, {
+      fieldName: "targetExam",
+      minLength: 1,
+      maxLength: PROFILE_LIMITS.targetExamMax,
+      allowEmpty: false,
+    });
+    if (targetExamCheck.error) {
+      return res.status(400).json({ error: targetExamCheck.error });
+    }
+
+    const avatarCheck = validateSafeUrl(req.body.avatarUrl, {
+      fieldName: "avatarUrl",
+      allowRelativePath: false,
+      maxLength: PROFILE_LIMITS.avatarUrlMax,
+    });
+    if (avatarCheck.error) {
+      return res.status(400).json({ error: avatarCheck.error });
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -153,14 +249,20 @@ exports.syncProfile = async (req, res) => {
       return res.status(404).json({ error: "User not found." });
     }
 
-    const fullName = rawName || user.profiles?.fullName || user.email?.split("@")[0] || "Student";
+    const rawFallbackName = user.profiles?.fullName || user.email?.split("@")[0] || "Student";
+    const fullName =
+      !fullNameCheck.omitted && fullNameCheck.value
+        ? fullNameCheck.value
+        : rawFallbackName.slice(0, PROFILE_LIMITS.fullNameMax);
 
     if (user.profiles) {
       await prisma.profile.update({
         where: { userId: user.id },
         data: {
           fullName,
-          ...(avatarUrl ? { avatarUrl } : {}),
+          ...(!schoolCheck.omitted ? { school: schoolCheck.value } : {}),
+          ...(!targetExamCheck.omitted ? { targetExam: targetExamCheck.value } : {}),
+          ...(!avatarCheck.omitted && avatarCheck.value ? { avatarUrl: avatarCheck.value } : {}),
         },
       });
     } else {
@@ -168,7 +270,9 @@ exports.syncProfile = async (req, res) => {
         data: {
           userId: user.id,
           fullName,
-          avatarUrl: avatarUrl ?? null,
+          school: !schoolCheck.omitted ? schoolCheck.value : null,
+          targetExam: !targetExamCheck.omitted ? targetExamCheck.value : "JEE Mains",
+          avatarUrl: !avatarCheck.omitted ? avatarCheck.value : null,
           currentStreak: 1,
           longestStreak: 1,
           lastActiveDate: new Date(),
@@ -236,7 +340,46 @@ exports.checkInStreak = async (req, res) => {
 
 exports.updateProfile = async (req, res) => {
   try {
-    const { fullName, targetExam, age, school } = req.body;
+    const { fullName, targetExam, targetExamDate, age, school, avatarUrl } = req.body;
+
+    const fullNameCheck = validateProfileStringField(fullName, {
+      fieldName: "fullName",
+      minLength: PROFILE_LIMITS.fullNameMin,
+      maxLength: PROFILE_LIMITS.fullNameMax,
+      allowEmpty: false,
+    });
+    if (fullNameCheck.error) {
+      return res.status(400).json({ error: fullNameCheck.error });
+    }
+
+    const targetExamCheck = validateProfileStringField(targetExam, {
+      fieldName: "targetExam",
+      minLength: 1,
+      maxLength: PROFILE_LIMITS.targetExamMax,
+      allowEmpty: false,
+    });
+    if (targetExamCheck.error) {
+      return res.status(400).json({ error: targetExamCheck.error });
+    }
+
+    const schoolCheck = validateProfileStringField(school, {
+      fieldName: "school",
+      maxLength: PROFILE_LIMITS.schoolMax,
+      allowEmpty: true,
+      allowNull: true,
+    });
+    if (schoolCheck.error) {
+      return res.status(400).json({ error: schoolCheck.error });
+    }
+
+    const avatarCheck = validateSafeUrl(avatarUrl, {
+      fieldName: "avatarUrl",
+      allowRelativePath: false,
+      maxLength: PROFILE_LIMITS.avatarUrlMax,
+    });
+    if (avatarCheck.error) {
+      return res.status(400).json({ error: avatarCheck.error });
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: req.user.userId },
@@ -248,19 +391,40 @@ exports.updateProfile = async (req, res) => {
     }
 
     const updateData = {};
-    if (fullName !== undefined) updateData.fullName = fullName.trim();
-    if (targetExam !== undefined) updateData.targetExam = targetExam.trim();
-    if (school !== undefined) updateData.school = school.trim();
-    if (age !== undefined) {
-      const parsedAge = age === "" || age === null ? null : parseInt(age, 10);
-      if (parsedAge !== null && (isNaN(parsedAge) || parsedAge < 5 || parsedAge > 100)) {
-        return res.status(400).json({ error: "Age must be between 5 and 100." });
+    if (!fullNameCheck.omitted) updateData.fullName = fullNameCheck.value;
+    if (!targetExamCheck.omitted) updateData.targetExam = targetExamCheck.value;
+    if (!schoolCheck.omitted) updateData.school = schoolCheck.value ?? "";
+    if (!avatarCheck.omitted) updateData.avatarUrl = avatarCheck.value;
+    if (targetExamDate !== undefined) {
+      if (targetExamDate === "" || targetExamDate === null) {
+        updateData.targetExamDate = null;
+      } else if (typeof targetExamDate !== "string") {
+        return res.status(400).json({ error: "targetExamDate must be a string." });
+      } else {
+        const raw = targetExamDate.trim();
+        const parsed = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+          ? new Date(`${raw}T00:00:00.000Z`)
+          : new Date(raw);
+        if (Number.isNaN(parsed.getTime())) {
+          return res.status(400).json({ error: "Invalid targetExamDate format. Use YYYY-MM-DD." });
+        }
+        updateData.targetExamDate = parsed;
       }
-      updateData.age = parsedAge;
     }
-
-    if (updateData.fullName === "") {
-      return res.status(400).json({ error: "Name cannot be empty." });
+    if (age !== undefined) {
+      if (age === "" || age === null) {
+        updateData.age = null;
+      } else {
+        if (typeof age !== "number" && typeof age !== "string") {
+          return res.status(400).json({ error: "Age must be a valid integer between 5 and 100." });
+        }
+        const rawAge = typeof age === "string" ? age.trim() : age;
+        const parsedAge = Number(rawAge);
+        if (!Number.isInteger(parsedAge) || parsedAge < 5 || parsedAge > 100) {
+          return res.status(400).json({ error: "Age must be between 5 and 100." });
+        }
+        updateData.age = parsedAge;
+      }
     }
 
     await prisma.profile.update({
@@ -286,76 +450,106 @@ exports.updateProfile = async (req, res) => {
 exports.getTestAttempts = async (req, res) => {
   try {
     const userId = req.user.userId;
+    const pagination = parsePaginationParams(req.query);
+    if (pagination.error) {
+      return res.status(400).json({ error: pagination.error });
+    }
 
-    const attempts = await prisma.testAttempt.findMany({
-      where: { userId, status: "SUBMITTED" },
-      include: {
-        shift: {
-          include: {
-            exam: true,
-            questions: {
-              select: { id: true, positiveMarks: true }
-            }
-          }
-        }
-      },
-      orderBy: { submittedAt: 'asc' }
-    });
+    const rawExamFilter =
+      typeof req.query.exam === "string" ? req.query.exam.trim() : "";
+    if (rawExamFilter.length > 100) {
+      return res.status(400).json({ error: "Exam filter is too long." });
+    }
+    const hasExamFilter =
+      rawExamFilter.length > 0 && rawExamFilter.toLowerCase() !== "all";
 
-    const highestScoresByExam = {};
-    let overallMaxScore = 0;
-    let totalPctSum = 0;
+    const where = { userId, status: "SUBMITTED" };
+    if (hasExamFilter) {
+      const lowerExam = rawExamFilter.toLowerCase();
+      if (lowerExam === "jee main" || lowerExam === "jee mains") {
+        where.shift = {
+          exam: {
+            OR: [
+              { name: { equals: "JEE Main", mode: "insensitive" } },
+              { name: { equals: "JEE Mains", mode: "insensitive" } },
+              { displayName: { equals: "JEE Mains", mode: "insensitive" } },
+              { slug: { equals: "jee-mains", mode: "insensitive" } },
+            ],
+          },
+        };
+      } else {
+        where.shift = {
+          exam: {
+            OR: [
+              { name: { equals: rawExamFilter, mode: "insensitive" } },
+              { displayName: { equals: rawExamFilter, mode: "insensitive" } },
+              { slug: { equals: rawExamFilter, mode: "insensitive" } },
+            ],
+          },
+        };
+      }
+    }
+    const sortOrder = String(req.query.sort || "").toLowerCase() === "desc" ? "desc" : "asc";
 
-    const formattedAttempts = attempts.map((attempt) => {
+    const [totalTestsTaken, attempts, distinctExamRows] = await Promise.all([
+      prisma.testAttempt.count({ where }),
+      prisma.testAttempt.findMany({
+        where,
+        select: {
+          id: true,
+          score: true,
+          submittedAt: true,
+          answersSaved: true,
+          shift: {
+            select: {
+              name: true,
+              maxMarks: true,
+              exam: {
+                select: { name: true },
+              },
+            },
+          },
+        },
+        orderBy: { submittedAt: sortOrder },
+        skip: pagination.skip,
+        take: pagination.take,
+      }),
+      hasExamFilter
+        ? prisma.testAttempt.findMany({
+            where: { userId, status: "SUBMITTED" },
+            distinct: ["shiftId"],
+            select: {
+              shift: {
+                select: {
+                  exam: { select: { name: true, displayName: true } },
+                },
+              },
+            },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const formatAttemptRow = (attempt) => {
       const examName = attempt.shift?.exam?.name || "JEE Main";
       const shiftName = attempt.shift?.name || "Shift Paper";
-      const questionCount = attempt.shift?.questions?.length || 75;
-      
-      const maxMarks = questionCount > 0 
-        ? attempt.shift.questions.reduce((sum, q) => sum + Number(q.positiveMarks ?? 4), 0)
-        : 300;
-
-      const score = attempt.score;
+      const savedSummary =
+        attempt.answersSaved && typeof attempt.answersSaved === "object"
+          ? attempt.answersSaved.summary
+          : null;
+      const maxMarksRaw = Number(savedSummary?.maxMarks ?? attempt.shift?.maxMarks ?? 300);
+      const maxMarks = Number.isFinite(maxMarksRaw) && maxMarksRaw > 0 ? maxMarksRaw : 300;
+      const score = Number(attempt.score ?? 0);
       const percentage = Math.max(0, parseFloat(((score / maxMarks) * 100).toFixed(1)));
-      totalPctSum += percentage;
-
-      if (!highestScoresByExam[examName] || score > highestScoresByExam[examName].score) {
-        highestScoresByExam[examName] = {
-          score,
-          maxMarks,
-          percentage,
-          shiftName,
-          date: attempt.submittedAt
-        };
-      }
-
-      // Also map "JEE Main" to "JEE Mains" and vice versa for robust lookup
-      const altExamName = examName.toLowerCase().replace(/s$/, "") === "jee main"
-        ? (examName.toLowerCase().endsWith("s") ? "JEE Main" : "JEE Mains")
-        : null;
-      if (altExamName && (!highestScoresByExam[altExamName] || score > highestScoresByExam[altExamName].score)) {
-        highestScoresByExam[altExamName] = {
-          score,
-          maxMarks,
-          percentage,
-          shiftName,
-          date: attempt.submittedAt
-        };
-      }
-
-      if (score > overallMaxScore) {
-        overallMaxScore = score;
-      }
 
       let correctCount = 0;
       let incorrectCount = 0;
       let unattemptedCount = 0;
 
-      if (attempt.answersSaved && typeof attempt.answersSaved === 'object') {
-        if (attempt.answersSaved.summary) {
-          correctCount = attempt.answersSaved.summary.correctCount || 0;
-          incorrectCount = attempt.answersSaved.summary.incorrectCount || 0;
-          unattemptedCount = attempt.answersSaved.summary.unattemptedCount || 0;
+      if (attempt.answersSaved && typeof attempt.answersSaved === "object") {
+        if (savedSummary) {
+          correctCount = savedSummary.correctCount || 0;
+          incorrectCount = savedSummary.incorrectCount || 0;
+          unattemptedCount = savedSummary.unattemptedCount || 0;
         } else {
           const metricsSource = attempt.answersSaved.metrics || attempt.answersSaved;
           const metrics = Object.values(metricsSource);
@@ -380,22 +574,102 @@ exports.getTestAttempts = async (req, res) => {
         submittedAt: attempt.submittedAt,
         correctCount,
         incorrectCount,
-        unattemptedCount
+        unattemptedCount,
       };
+    };
+
+    const formattedAttempts = attempts.map(formatAttemptRow);
+
+    let summaryRows = formattedAttempts;
+    if (totalTestsTaken > attempts.length || pagination.skip > 0) {
+      const allLightRows = await prisma.testAttempt.findMany({
+        where,
+        select: {
+          id: true,
+          score: true,
+          submittedAt: true,
+          answersSaved: true,
+          shift: {
+            select: {
+              name: true,
+              maxMarks: true,
+              exam: { select: { name: true } },
+            },
+          },
+        },
+        orderBy: { submittedAt: "asc" },
+        take: 500,
+      });
+      summaryRows = allLightRows.map(formatAttemptRow);
+    }
+
+    const highestScoresByExam = {};
+    let overallMaxScore = 0;
+    let totalPctSum = 0;
+
+    summaryRows.forEach((row) => {
+      totalPctSum += row.percentage;
+      if (!highestScoresByExam[row.examName] || row.score > highestScoresByExam[row.examName].score) {
+        highestScoresByExam[row.examName] = {
+          score: row.score,
+          maxMarks: row.maxMarks,
+          percentage: row.percentage,
+          shiftName: row.shiftName,
+          date: row.submittedAt,
+        };
+      }
+
+      const altExamName =
+        row.examName.toLowerCase().replace(/s$/, "") === "jee main"
+          ? row.examName.toLowerCase().endsWith("s")
+            ? "JEE Main"
+            : "JEE Mains"
+          : null;
+      if (
+        altExamName &&
+        (!highestScoresByExam[altExamName] || row.score > highestScoresByExam[altExamName].score)
+      ) {
+        highestScoresByExam[altExamName] = {
+          score: row.score,
+          maxMarks: row.maxMarks,
+          percentage: row.percentage,
+          shiftName: row.shiftName,
+          date: row.submittedAt,
+        };
+      }
+
+      if (row.score > overallMaxScore) {
+        overallMaxScore = row.score;
+      }
     });
 
-    const averagePercentage = attempts.length > 0 
-      ? parseFloat((totalPctSum / attempts.length).toFixed(1)) 
-      : 0;
+    const averagePercentage =
+      summaryRows.length > 0 ? parseFloat((totalPctSum / summaryRows.length).toFixed(1)) : 0;
+
+    const availableExams = hasExamFilter && distinctExamRows
+      ? Array.from(
+          new Set(
+            distinctExamRows
+              .map((row) => row.shift?.exam?.name)
+              .filter(Boolean)
+          )
+        )
+      : Array.from(new Set(summaryRows.map((row) => row.examName).filter(Boolean)));
 
     return res.json({
       performance: {
         highestScoresByExam,
         overallMaxScore,
-        totalTestsTaken: attempts.length,
+        totalTestsTaken,
         averagePercentage,
-        attempts: formattedAttempts
-      }
+        availableExams,
+        attempts: formattedAttempts,
+        pagination: buildPaginationMeta({
+          page: pagination.page,
+          limit: pagination.limit,
+          total: totalTestsTaken,
+        }),
+      },
     });
   } catch (error) {
     console.error("Get Test Attempts Error:", error);
