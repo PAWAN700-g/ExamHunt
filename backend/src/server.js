@@ -153,9 +153,30 @@ process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
 
 async function startServer() {
   try {
+    const startupConfigSummary = {
+      nodeVersion: process.version,
+      environment: process.env.NODE_ENV || "development",
+      envVarsPresent: {
+        DATABASE_URL: Boolean(process.env.DATABASE_URL),
+        DIRECT_URL: Boolean(process.env.DIRECT_URL || process.env.DATABASE_URL_UNPOOLED),
+        JWT_SECRET: Boolean(process.env.JWT_SECRET),
+        REDIS_URL: Boolean(process.env.REDIS_URL),
+        REDIS_TLS: Boolean(process.env.REDIS_TLS),
+        FRONTEND_URL: Boolean(process.env.FRONTEND_URL),
+        CORS_ORIGIN: Boolean(process.env.CORS_ORIGIN),
+        EMAIL_CONFIGURED: Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASS),
+      },
+      databaseConfig: prisma.getDatabaseDiagnosticsSummary(),
+      redisConfig: redisClient.getRedisDiagnosticsSummary(),
+    };
+    console.log("ExamHunt startup configuration diagnostics:", JSON.stringify(startupConfigSummary));
+
     const dbHealth = await prisma.checkDatabaseHealth();
     if (!dbHealth.healthy) {
-      console.error("❌ Fatal: PostgreSQL connectivity check failed during startup.");
+      const diag = dbHealth.diagnostics || {};
+      console.error(
+        `❌ Fatal: PostgreSQL connectivity check failed during startup (class=${diag.failureClass || "UNKNOWN"}, name=${diag.errorName || "Error"}, code=${diag.errorCode || "none"}, detail=${diag.safeMessage || "unavailable"}).`
+      );
       await cleanupResources();
       process.exit(1);
       return;
