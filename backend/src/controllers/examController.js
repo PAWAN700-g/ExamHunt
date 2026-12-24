@@ -294,7 +294,7 @@ const getShiftInstructions = async (req, res) => {
     if (
       !shift ||
       ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
-        req.user?.role !== "ADMIN")
+        !["ADMIN", "SUPER_ADMIN"].includes(req.user?.role))
     ) {
       return res.status(404).json({
         error: "Paper not available yet.",
@@ -411,7 +411,7 @@ const getShiftDetails = async (req, res) => {
     if (
       !shift ||
       ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
-        req.user?.role !== "ADMIN")
+        !["ADMIN", "SUPER_ADMIN"].includes(req.user?.role))
     ) {
       return res.status(404).json({ error: "Shift not found." });
     }

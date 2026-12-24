@@ -30,17 +30,23 @@ import {
   ShieldCheck,
   Trash2,
   Upload,
+  UserCheck,
+  UserCog,
+  UserMinus,
   Users,
   X,
   AlertTriangle,
+  Lock,
 } from "lucide-react";
 import {
   fetchCurrentUser,
   getAuthToken,
   getSafeImageSrc,
+  isAdminRole,
   logoutUser,
   type AuthUser,
   type PaginationMeta,
+  type UserRole,
 } from "../../lib/apiClient";
 import { PaginationControls } from "../components/PaginationControls";
 import {
@@ -58,6 +64,7 @@ import {
   deleteAdminExamChapter,
   deleteAdminExamSubject,
   deleteAdminQuestion,
+  demoteAdminToStudent,
   downloadQuestionTemplateCsv,
   fetchAdminAuditLogs,
   fetchAdminCatalogExams,
@@ -68,7 +75,10 @@ import {
   fetchAdminResults,
   fetchAdminSettings,
   fetchAdminStudents,
+  fetchRoleAuditLogs,
+  fetchSuperAdminUsers,
   previewAdminQuestionImport,
+  promoteUserToAdmin,
   updateAdminCatalogExam,
   updateAdminCategory,
   updateAdminExam,
@@ -77,6 +87,7 @@ import {
   type AdminCatalogExam,
   type AdminCategory,
   type AdminExam,
+  type AdminManagedUser,
   type AdminOverviewStats,
   type AdminQuestion,
   type AdminResultRecord,
@@ -86,6 +97,8 @@ import {
   type ImportConfirmResponse,
   type ImportPreviewResponse,
   type RecentStudentActivity,
+  type RoleAuditDetails,
+  type RoleCounts,
 } from "../../lib/adminApi";
 
 type AdminTab =
@@ -95,6 +108,7 @@ type AdminTab =
   | "questions"
   | "students"
   | "results"
+  | "manage-admins"
   | "settings";
 
 const SUBJECT_OPTIONS = [
@@ -281,6 +295,35 @@ export default function AdminPanelPage() {
     dateTo: "",
   });
 
+  // Super Admin User & Role Management State
+  const [managedUsers, setManagedUsers] = useState<AdminManagedUser[]>([]);
+  const [managedUsersPagination, setManagedUsersPagination] =
+    useState<PaginationMeta | null>(null);
+  const [managedUsersPage, setManagedUsersPage] = useState(1);
+  const [managedUsersSearchInput, setManagedUsersSearchInput] = useState("");
+  const [managedUsersSearch, setManagedUsersSearch] = useState("");
+  const [managedUsersRoleFilter, setManagedUsersRoleFilter] = useState<
+    "ALL" | UserRole
+  >("ALL");
+  const [roleCounts, setRoleCounts] = useState<RoleCounts>({
+    SUPER_ADMIN: 0,
+    ADMIN: 0,
+    STUDENT: 0,
+    total: 0,
+  });
+  const [roleAuditLogs, setRoleAuditLogs] = useState<
+    Array<Omit<AdminAuditLog, "details"> & { details: RoleAuditDetails | null }>
+  >([]);
+  const [roleAuditPagination, setRoleAuditPagination] =
+    useState<PaginationMeta | null>(null);
+  const [roleAuditPage, setRoleAuditPage] = useState(1);
+  const [roleActionModal, setRoleActionModal] = useState<{
+    user: AdminManagedUser;
+    action: "promote" | "demote";
+  } | null>(null);
+  const [roleActionSubmitting, setRoleActionSubmitting] = useState(false);
+  const [manageAdminsError, setManageAdminsError] = useState<string | null>(null);
+
   const notify = useCallback((type: "success" | "error", text: string) => {
     setBanner({ type, text });
   }, []);
@@ -366,7 +409,63 @@ export default function AdminPanelPage() {
     }
   }, [auditPage, notify]);
 
-  // Verify authentication and ADMIN role on mount
+  const loadManageAdminsData = useCallback(async () => {
+    setTableLoading(true);
+    setManageAdminsError(null);
+    try {
+      const [usersRes, auditRes] = await Promise.all([
+        fetchSuperAdminUsers({
+          search: managedUsersSearch,
+          role: managedUsersRoleFilter,
+          page: managedUsersPage,
+          limit: 15,
+        }),
+        fetchRoleAuditLogs(roleAuditPage, 10),
+      ]);
+      setRoleCounts(usersRes.counts);
+      setManagedUsers(usersRes.users);
+      setManagedUsersPagination(usersRes.pagination || null);
+      setRoleAuditLogs(auditRes.logs);
+      setRoleAuditPagination(auditRes.pagination || null);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Failed to load administrator directory.";
+      setManageAdminsError(msg);
+      notify("error", msg);
+    } finally {
+      setTableLoading(false);
+    }
+  }, [
+    managedUsersSearch,
+    managedUsersRoleFilter,
+    managedUsersPage,
+    roleAuditPage,
+    notify,
+  ]);
+
+  const handleConfirmRoleTransition = async () => {
+    if (!roleActionModal) return;
+    setRoleActionSubmitting(true);
+    try {
+      const { user, action } = roleActionModal;
+      const res =
+        action === "promote"
+          ? await promoteUserToAdmin(user.id)
+          : await demoteAdminToStudent(user.id);
+      notify("success", res.message);
+      setRoleActionModal(null);
+      await loadManageAdminsData();
+    } catch (err) {
+      notify(
+        "error",
+        err instanceof Error ? err.message : "Failed to update user role."
+      );
+    } finally {
+      setRoleActionSubmitting(false);
+    }
+  };
+
+  // Verify authentication and ADMIN or SUPER_ADMIN role on mount
   useEffect(() => {
     const token = getAuthToken();
     if (!token) {
@@ -381,7 +480,7 @@ export default function AdminPanelPage() {
           return;
         }
         setCurrentUser(res.user);
-        if (res.user.role !== "ADMIN") {
+        if (!isAdminRole(res.user.role)) {
           setAuthError("Access denied: Administrator privileges are required.");
           return;
         }
@@ -395,15 +494,25 @@ export default function AdminPanelPage() {
 
   // Load tab-specific data when switching tabs
   useEffect(() => {
-    if (!currentUser || currentUser.role !== "ADMIN") return;
+    if (!currentUser || !isAdminRole(currentUser.role)) return;
     if (activeTab === "questions") {
       loadQuestions();
     } else if (activeTab === "students") {
       loadStudents();
     } else if (activeTab === "results") {
       loadResults();
+    } else if (activeTab === "manage-admins") {
+      if (currentUser.role === "SUPER_ADMIN") {
+        loadManageAdminsData();
+      } else {
+        setActiveTab("overview");
+      }
     } else if (activeTab === "settings") {
-      loadSettingsAndLogs();
+      if (currentUser.role === "SUPER_ADMIN") {
+        loadSettingsAndLogs();
+      } else {
+        setActiveTab("overview");
+      }
     }
   }, [
     activeTab,
@@ -411,6 +520,7 @@ export default function AdminPanelPage() {
     loadQuestions,
     loadStudents,
     loadResults,
+    loadManageAdminsData,
     loadSettingsAndLogs,
   ]);
 
@@ -899,7 +1009,7 @@ export default function AdminPanelPage() {
     );
   }
 
-  if (authError || !currentUser || currentUser.role !== "ADMIN") {
+  if (authError || !currentUser || !isAdminRole(currentUser.role)) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#f8fafc] p-6">
         <div className="max-w-md rounded-3xl border border-rose-200 bg-white p-8 text-center shadow-lg">
@@ -935,7 +1045,12 @@ export default function AdminPanelPage() {
     { id: "questions", label: "Question Bank", icon: BookOpen },
     { id: "students", label: "Students", icon: Users },
     { id: "results", label: "Results", icon: Award },
-    { id: "settings", label: "Settings & Logs", icon: Settings },
+    ...(currentUser.role === "SUPER_ADMIN"
+      ? [
+          { id: "manage-admins" as AdminTab, label: "Manage Admins", icon: UserCog },
+          { id: "settings" as AdminTab, label: "Settings & Logs", icon: Settings },
+        ]
+      : []),
   ];
 
   return (
@@ -1005,7 +1120,9 @@ export default function AdminPanelPage() {
             <p className="truncate text-xs font-bold text-slate-800">
               {currentUser.email}
             </p>
-            <p className="text-[11px] font-semibold text-indigo-600">Role: ADMIN</p>
+            <p className="text-[11px] font-semibold text-indigo-600">
+              Role: {currentUser.role}
+            </p>
           </div>
           <button
             onClick={() => router.push("/pages/dashboard")}
@@ -1051,7 +1168,12 @@ export default function AdminPanelPage() {
               if (activeTab === "questions") loadQuestions();
               if (activeTab === "students") loadStudents();
               if (activeTab === "results") loadResults();
-              if (activeTab === "settings") loadSettingsAndLogs();
+              if (activeTab === "manage-admins" && currentUser.role === "SUPER_ADMIN") {
+                loadManageAdminsData();
+              }
+              if (activeTab === "settings" && currentUser.role === "SUPER_ADMIN") {
+                loadSettingsAndLogs();
+              }
             }}
             disabled={dataLoading}
             className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
@@ -1152,7 +1274,11 @@ export default function AdminPanelPage() {
                 })}
               </div>
 
-              <div className="grid gap-6 lg:grid-cols-2">
+              <div
+                className={`grid gap-6 ${
+                  currentUser.role === "SUPER_ADMIN" ? "lg:grid-cols-2" : ""
+                }`}
+              >
                 {/* Recent Student Activity */}
                 <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                   <div className="mb-4 flex items-center justify-between">
@@ -1212,49 +1338,51 @@ export default function AdminPanelPage() {
                   )}
                 </section>
 
-                {/* Recent Admin Audit Logs */}
-                <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-                  <div className="mb-4 flex items-center justify-between">
-                    <h2 className="flex items-center gap-2 text-base font-black text-slate-900">
-                      <ShieldCheck className="h-4.5 w-4.5 text-emerald-600" />
-                      Recent Admin Audit Trail
-                    </h2>
-                    <button
-                      onClick={() => setActiveTab("settings")}
-                      className="text-xs font-bold text-indigo-600 hover:underline"
-                    >
-                      Full Audit Log
-                    </button>
-                  </div>
-
-                  {recentAuditLogs.length === 0 ? (
-                    <p className="py-8 text-center text-sm text-slate-400">
-                      No administrative actions recorded yet.
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      {recentAuditLogs.map((log) => (
-                        <div
-                          key={log.id}
-                          className="rounded-xl border border-slate-100 bg-slate-50/70 px-4 py-3"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="rounded-lg bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
-                              {log.action}
-                            </span>
-                            <span className="text-[11px] text-slate-400">
-                              {new Date(log.createdAt).toLocaleString()}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-xs text-slate-600">
-                            By <strong>{log.adminEmail}</strong> • {log.targetType}
-                            {log.targetId ? ` (${log.targetId.slice(0, 8)}...)` : ""}
-                          </p>
-                        </div>
-                      ))}
+                {/* Recent Admin Audit Logs (SUPER_ADMIN Only) */}
+                {currentUser.role === "SUPER_ADMIN" && (
+                  <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+                    <div className="mb-4 flex items-center justify-between">
+                      <h2 className="flex items-center gap-2 text-base font-black text-slate-900">
+                        <ShieldCheck className="h-4.5 w-4.5 text-emerald-600" />
+                        Recent Admin Audit Trail
+                      </h2>
+                      <button
+                        onClick={() => setActiveTab("settings")}
+                        className="text-xs font-bold text-indigo-600 hover:underline"
+                      >
+                        Full Audit Log
+                      </button>
                     </div>
-                  )}
-                </section>
+
+                    {recentAuditLogs.length === 0 ? (
+                      <p className="py-8 text-center text-sm text-slate-400">
+                        No administrative actions recorded yet.
+                      </p>
+                    ) : (
+                      <div className="space-y-3">
+                        {recentAuditLogs.map((log) => (
+                          <div
+                            key={log.id}
+                            className="rounded-xl border border-slate-100 bg-slate-50/70 px-4 py-3"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="rounded-lg bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                                {log.action}
+                              </span>
+                              <span className="text-[11px] text-slate-400">
+                                {new Date(log.createdAt).toLocaleString()}
+                              </span>
+                            </div>
+                            <p className="mt-1 text-xs text-slate-600">
+                              By <strong>{log.adminEmail}</strong> • {log.targetType}
+                              {log.targetId ? ` (${log.targetId.slice(0, 8)}...)` : ""}
+                            </p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                )}
               </div>
             </div>
           )}
@@ -2003,8 +2131,348 @@ export default function AdminPanelPage() {
             </div>
           )}
 
-          {/* ================= SETTINGS & AUDIT LOGS TAB ================= */}
-          {activeTab === "settings" && (
+          {/* ================= MANAGE ADMINS TAB (SUPER_ADMIN ONLY) ================= */}
+          {activeTab === "manage-admins" && currentUser.role === "SUPER_ADMIN" && (
+            <div className="space-y-8">
+              {/* Role Counts Summary Cards */}
+              <div className="grid gap-4 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagedUsersRoleFilter("SUPER_ADMIN");
+                    setManagedUsersPage(1);
+                  }}
+                  className="rounded-2xl border border-amber-200 bg-white p-5 text-left shadow-xs transition hover:border-amber-300"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-amber-700">
+                      Super Admins
+                    </span>
+                    <Lock className="h-4.5 w-4.5 text-amber-600" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-slate-900">
+                    {roleCounts.SUPER_ADMIN}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Protected owner-level governance accounts
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagedUsersRoleFilter("ADMIN");
+                    setManagedUsersPage(1);
+                  }}
+                  className="rounded-2xl border border-indigo-200 bg-white p-5 text-left shadow-xs transition hover:border-indigo-300"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-indigo-700">
+                      Administrators
+                    </span>
+                    <ShieldCheck className="h-4.5 w-4.5 text-indigo-600" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-slate-900">
+                    {roleCounts.ADMIN}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Content &amp; examination managers
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManagedUsersRoleFilter("STUDENT");
+                    setManagedUsersPage(1);
+                  }}
+                  className="rounded-2xl border border-slate-200 bg-white p-5 text-left shadow-xs transition hover:border-slate-300"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                      Students
+                    </span>
+                    <Users className="h-4.5 w-4.5 text-slate-500" />
+                  </div>
+                  <p className="mt-2 text-2xl font-black text-slate-900">
+                    {roleCounts.STUDENT}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-500">
+                    Registered learner accounts
+                  </p>
+                </button>
+              </div>
+
+              {/* Directory Search, Filter & Paginated Table */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+                <div className="mb-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                  <div>
+                    <h2 className="text-base font-black text-slate-900">
+                      User Role &amp; Access Directory
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Promote eligible students to Admin or revoke Admin privileges. Role changes invalidate active sessions immediately.
+                    </p>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setManagedUsersSearch(managedUsersSearchInput.trim());
+                      setManagedUsersPage(1);
+                    }}
+                    className="flex flex-col gap-2 sm:flex-row sm:items-center"
+                  >
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute top-2.5 left-3 h-4 w-4 text-slate-400" />
+                      <input
+                        type="text"
+                        placeholder="Search by name or email..."
+                        value={managedUsersSearchInput}
+                        onChange={(e) => setManagedUsersSearchInput(e.target.value)}
+                        className="w-full rounded-xl border border-slate-200 py-2 pr-3 pl-9 text-xs outline-none focus:border-indigo-500 sm:w-60"
+                      />
+                    </div>
+                    <select
+                      value={managedUsersRoleFilter}
+                      onChange={(e) => {
+                        setManagedUsersRoleFilter(e.target.value as "ALL" | UserRole);
+                        setManagedUsersPage(1);
+                      }}
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
+                    >
+                      <option value="ALL">All Roles</option>
+                      <option value="SUPER_ADMIN">Super Admin</option>
+                      <option value="ADMIN">Admin</option>
+                      <option value="STUDENT">Student</option>
+                    </select>
+                    <button
+                      type="submit"
+                      className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      Search
+                    </button>
+                    {(managedUsersSearch || managedUsersRoleFilter !== "ALL") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setManagedUsersSearchInput("");
+                          setManagedUsersSearch("");
+                          setManagedUsersRoleFilter("ALL");
+                          setManagedUsersPage(1);
+                        }}
+                        className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </form>
+                </div>
+
+                {manageAdminsError && (
+                  <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-700">
+                    {manageAdminsError}
+                  </div>
+                )}
+
+                {tableLoading && managedUsers.length === 0 ? (
+                  <div className="flex items-center justify-center gap-2 py-12 text-xs font-semibold text-slate-500">
+                    <RefreshCw className="h-4 w-4 animate-spin text-indigo-600" />
+                    Loading users...
+                  </div>
+                ) : managedUsers.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-slate-400">
+                    No accounts match your current search or role filter.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-100 bg-slate-50 font-bold uppercase text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3">User</th>
+                          <th className="px-4 py-3">Role</th>
+                          <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3">Joined</th>
+                          <th className="px-4 py-3 text-right">Access Control</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {managedUsers.map((u) => {
+                          const isSelf = u.id === currentUser.id;
+                          const isSuper = u.role === "SUPER_ADMIN";
+                          const isAdminUser = u.role === "ADMIN";
+                          const isEligibleStudent =
+                            u.role === "STUDENT" && u.isActive && u.hasPassword;
+
+                          return (
+                            <tr key={u.id} className="hover:bg-slate-50/70">
+                              <td className="px-4 py-3">
+                                <p className="font-bold text-slate-900">{u.fullName}</p>
+                                <p className="text-[11px] text-slate-500">{u.email}</p>
+                              </td>
+                              <td className="px-4 py-3">
+                                {isSuper ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-bold text-amber-800">
+                                    <Lock className="h-3 w-3" />
+                                    SUPER_ADMIN
+                                  </span>
+                                ) : isAdminUser ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-bold text-indigo-700">
+                                    <ShieldCheck className="h-3 w-3" />
+                                    ADMIN
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100 px-2.5 py-0.5 font-bold text-slate-700">
+                                    STUDENT
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <span
+                                  className={`inline-flex items-center rounded-full border px-2.5 py-0.5 font-bold ${
+                                    u.isActive
+                                      ? "border-emerald-200 bg-emerald-50 text-emerald-700"
+                                      : "border-rose-200 bg-rose-50 text-rose-700"
+                                  }`}
+                                >
+                                  {u.isActive ? "Active" : "Inactive"}
+                                </span>
+                              </td>
+                              <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
+                                {new Date(u.createdAt).toLocaleDateString()}
+                              </td>
+                              <td className="px-4 py-3 text-right whitespace-nowrap">
+                                {isSuper ? (
+                                  <span className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50/70 px-2.5 py-1 text-[11px] font-bold text-amber-800">
+                                    <Lock className="h-3 w-3" />
+                                    Protected Owner Account
+                                  </span>
+                                ) : isSelf ? (
+                                  <span className="rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-500">
+                                    Current Session
+                                  </span>
+                                ) : isAdminUser ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRoleActionModal({ user: u, action: "demote" })
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
+                                  >
+                                    <UserMinus className="h-3.5 w-3.5" />
+                                    Revoke Admin Access
+                                  </button>
+                                ) : isEligibleStudent ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setRoleActionModal({ user: u, action: "promote" })
+                                    }
+                                    className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 transition hover:bg-indigo-100"
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                    Promote to Admin
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-slate-400">
+                                    Not Eligible
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="mt-4">
+                  <PaginationControls
+                    pagination={managedUsersPagination}
+                    loading={tableLoading}
+                    onPageChange={setManagedUsersPage}
+                    itemLabel="users"
+                  />
+                </div>
+              </section>
+
+              {/* Role-Change Audit History */}
+              <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs sm:p-6">
+                <h2 className="mb-1 text-base font-black text-slate-900">
+                  Role-Change Audit History
+                </h2>
+                <p className="mb-4 text-xs text-slate-500">
+                  Immutable transactional log of all administrator promotions, revocations, and owner bootstraps.
+                </p>
+
+                {roleAuditLogs.length === 0 ? (
+                  <p className="py-8 text-center text-sm text-slate-400">
+                    No role changes recorded yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-100 bg-slate-50 font-bold uppercase text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3">Timestamp</th>
+                          <th className="px-4 py-3">Actor</th>
+                          <th className="px-4 py-3">Action</th>
+                          <th className="px-4 py-3">Target Account</th>
+                          <th className="px-4 py-3">Transition</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {roleAuditLogs.map((log) => (
+                          <tr key={log.id}>
+                            <td className="px-4 py-3 text-slate-500 whitespace-nowrap">
+                              {new Date(log.createdAt).toLocaleString()}
+                            </td>
+                            <td className="px-4 py-3 font-semibold text-slate-800">
+                              {log.details?.actorEmail || log.adminEmail}
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`rounded-md px-2 py-0.5 font-bold ${
+                                  log.action === "REVOKE_ADMIN"
+                                    ? "bg-rose-50 text-rose-700"
+                                    : log.action === "BOOTSTRAP_SUPER_ADMIN"
+                                    ? "bg-amber-50 text-amber-800"
+                                    : "bg-indigo-50 text-indigo-700"
+                                }`}
+                              >
+                                {log.action}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-slate-700">
+                              {log.details?.targetEmail || log.targetId || "—"}
+                            </td>
+                            <td className="px-4 py-3 font-mono text-[11px] font-bold text-slate-600">
+                              {log.details?.previousRole && log.details?.newRole
+                                ? `${log.details.previousRole} -> ${log.details.newRole}`
+                                : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="mt-4">
+                  <PaginationControls
+                    pagination={roleAuditPagination}
+                    loading={tableLoading}
+                    onPageChange={setRoleAuditPage}
+                    itemLabel="role events"
+                  />
+                </div>
+              </section>
+            </div>
+          )}
+
+          {/* ================= SETTINGS & AUDIT LOGS TAB (SUPER_ADMIN ONLY) ================= */}
+          {activeTab === "settings" && currentUser.role === "SUPER_ADMIN" && (
             <div className="space-y-8">
               <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
                 <h2 className="mb-4 text-base font-black text-slate-900">
@@ -3314,6 +3782,77 @@ export default function AdminPanelPage() {
                   )}
                 </div>
               ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {/* ================= ROLE TRANSITION CONFIRMATION MODAL ================= */}
+      {roleActionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-900">
+                {roleActionModal.action === "promote"
+                  ? "Confirm Admin Promotion"
+                  : "Confirm Revoke Admin Access"}
+              </h3>
+              <button
+                type="button"
+                disabled={roleActionSubmitting}
+                onClick={() => setRoleActionModal(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs">
+              <p>
+                <span className="font-bold text-slate-600">Account:</span>{" "}
+                <span className="font-bold text-slate-900">
+                  {roleActionModal.user.fullName}
+                </span>{" "}
+                ({roleActionModal.user.email})
+              </p>
+              <p>
+                <span className="font-bold text-slate-600">Role Change:</span>{" "}
+                <span className="font-mono font-bold text-indigo-700">
+                  {roleActionModal.action === "promote"
+                    ? "STUDENT -> ADMIN"
+                    : "ADMIN -> STUDENT"}
+                </span>
+              </p>
+              <p className="text-slate-600">
+                All existing login sessions for this user will be immediately invalidated,
+                and an entry will be saved in the audit log.
+              </p>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={roleActionSubmitting}
+                onClick={() => setRoleActionModal(null)}
+                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={roleActionSubmitting}
+                onClick={handleConfirmRoleTransition}
+                className={`rounded-xl px-5 py-2 text-xs font-bold text-white disabled:opacity-60 ${
+                  roleActionModal.action === "promote"
+                    ? "bg-indigo-600 hover:bg-indigo-700"
+                    : "bg-rose-600 hover:bg-rose-700"
+                }`}
+              >
+                {roleActionSubmitting
+                  ? "Applying..."
+                  : roleActionModal.action === "promote"
+                  ? "Promote to Admin"
+                  : "Revoke Admin Access"}
+              </button>
             </div>
           </div>
         </div>

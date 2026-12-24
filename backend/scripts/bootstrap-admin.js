@@ -161,9 +161,9 @@ async function main() {
       return;
     }
 
-    if (user.role === "ADMIN") {
+    if (user.role === "ADMIN" || user.role === "SUPER_ADMIN") {
       console.log(
-        `No changes needed: Account "${user.email}" (id: ${user.id}) already has role ADMIN.`
+        `No changes needed: Account "${user.email}" (id: ${user.id}) already has role ${user.role}.`
       );
       process.exitCode = 0;
       return;

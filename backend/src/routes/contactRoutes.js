@@ -5,6 +5,11 @@ const { protect, requireRole } = require("../middleware/authMiddleware");
 const { contactLimiter } = require("../middleware/rateLimiter");
 
 router.post("/", contactLimiter, contactController.submitContactMessage);
-router.get("/", protect, requireRole("ADMIN"), contactController.listContactMessages);
+router.get(
+  "/",
+  protect,
+  requireRole("ADMIN", "SUPER_ADMIN"),
+  contactController.listContactMessages
+);
 
 module.exports = router;

@@ -214,6 +214,7 @@ function validateQuestionPayload(raw, defaultMarks = { pos: 4, neg: -1 }) {
 // 1. Admin Dashboard Overview (real PostgreSQL aggregates)
 exports.getOverview = async (req, res) => {
   try {
+    const isSuperAdmin = req.user?.role === "SUPER_ADMIN";
     const [
       totalStudents,
       totalExams,
@@ -258,10 +259,12 @@ exports.getOverview = async (req, res) => {
           },
         },
       }),
-      prisma.adminAuditLog.findMany({
-        take: 10,
-        orderBy: { createdAt: "desc" },
-      }),
+      isSuperAdmin
+        ? prisma.adminAuditLog.findMany({
+            take: 10,
+            orderBy: { createdAt: "desc" },
+          })
+        : Promise.resolve([]),
     ]);
 
     return res.json({
@@ -1355,9 +1358,14 @@ exports.listResults = async (req, res) => {
   }
 };
 
-// 6. Audit Logs & System Settings
+// 6. Audit Logs & System Settings (SUPER_ADMIN only)
 exports.getAuditLogs = async (req, res) => {
   try {
+    if (req.user?.role !== "SUPER_ADMIN") {
+      return res
+        .status(403)
+        .json({ error: "Forbidden. Super Administrator privileges are required." });
+    }
     const paging = parsePaginationParams(req.query);
     if (paging.error) {
       return res.status(400).json({ error: paging.error });
@@ -1397,6 +1405,11 @@ exports.getAuditLogs = async (req, res) => {
 
 exports.getSettings = async (req, res) => {
   try {
+    if (req.user?.role !== "SUPER_ADMIN") {
+      return res
+        .status(403)
+        .json({ error: "Forbidden. Super Administrator privileges are required." });
+    }
     const rawRedisStatus =
       typeof redisClient.getRedisStatus === "function"
         ? redisClient.getRedisStatus()

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   confirmPasswordReset,
+  isAdminRole,
   loginUser,
   registerUser,
   requestPasswordReset,
@@ -104,7 +105,9 @@ const Login = () => {
             email: trimmedEmail,
             password,
           });
-      router.push(authResult?.user?.role === "ADMIN" ? "/admin" : "/pages/dashboard");
+      router.push(
+        isAdminRole(authResult?.user?.role) ? "/admin" : "/pages/dashboard"
+      );
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Authentication failed. Please try again."

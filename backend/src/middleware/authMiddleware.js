@@ -105,6 +105,10 @@ async function protect(req, res, next) {
   }
 }
 
+function isAdminRole(role) {
+  return role === "ADMIN" || role === "SUPER_ADMIN";
+}
+
 /**
  * Enforces role-based access control on protected routes.
  */
@@ -119,7 +123,38 @@ function requireRole(...allowedRoles) {
   };
 }
 
+/**
+ * Enforces Super Administrator privileges strictly against the live PostgreSQL user record.
+ */
+async function requireSuperAdmin(req, res, next) {
+  try {
+    if (!req.user || !req.user.userId || req.user.role !== "SUPER_ADMIN") {
+      return res
+        .status(403)
+        .json({ error: "Forbidden. Super Administrator privileges are required." });
+    }
+
+    const dbUser = await prisma.user.findUnique({
+      where: { id: req.user.userId },
+      select: { id: true, role: true, isActive: true },
+    });
+
+    if (!dbUser || !dbUser.isActive || dbUser.role !== "SUPER_ADMIN") {
+      return res
+        .status(403)
+        .json({ error: "Forbidden. Super Administrator privileges are required." });
+    }
+
+    return next();
+  } catch (error) {
+    console.error("SuperAdmin Auth Check Error:", error?.message || "Unknown error");
+    return res.status(500).json({ error: "Failed to verify Super Administrator access." });
+  }
+}
+
 module.exports = protect;
 module.exports.protect = protect;
+module.exports.isAdminRole = isAdminRole;
 module.exports.requireRole = requireRole;
+module.exports.requireSuperAdmin = requireSuperAdmin;
 module.exports.getJwtSecret = getJwtSecret;

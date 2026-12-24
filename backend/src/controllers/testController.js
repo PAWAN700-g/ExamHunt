@@ -49,7 +49,7 @@ exports.startExamAttempt = async (req, res) => {
     if (
       !shift ||
       ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
-        req.user?.role !== "ADMIN") ||
+        !["ADMIN", "SUPER_ADMIN"].includes(req.user?.role)) ||
       !shift.questions ||
       shift.questions.length === 0
     ) {

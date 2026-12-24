@@ -12,6 +12,7 @@ import {
 import {
   fetchCurrentUser,
   getAuthToken,
+  isAdminRole,
   logoutUser,
 } from "../../../lib/apiClient";
 import {
@@ -193,7 +194,7 @@ export default function GeneralDashboard() {
           setDaysRemaining(prof.daysRemaining ?? null);
         }
         if (streak) setStreakData(streak);
-        if (me?.user?.role === "ADMIN") setIsAdmin(true);
+        if (isAdminRole(me?.user?.role)) setIsAdmin(true);
         if (catalog) {
           setCategories(catalog.categories);
           setTotalExamsCount(catalog.totalExams);

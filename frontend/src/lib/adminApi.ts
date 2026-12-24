@@ -1,8 +1,45 @@
-import { API_BASE, apiRequest, getAuthToken, type PaginationMeta } from "./apiClient";
+import {
+  API_BASE,
+  apiRequest,
+  getAuthToken,
+  type PaginationMeta,
+  type UserRole,
+} from "./apiClient";
 import type { PaperTestType } from "./examCatalogApi";
 
-export type { PaginationMeta };
+export type { PaginationMeta, UserRole };
 export type ExamStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+
+export interface RoleCounts {
+  SUPER_ADMIN: number;
+  ADMIN: number;
+  STUDENT: number;
+  total: number;
+}
+
+export interface AdminManagedUser {
+  id: string;
+  email: string;
+  fullName: string;
+  targetExam: string | null;
+  role: UserRole;
+  isActive: boolean;
+  hasPassword: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoleAuditDetails {
+  actorId?: string;
+  actorEmail?: string;
+  targetId?: string;
+  targetEmail?: string;
+  targetName?: string | null;
+  previousRole?: UserRole;
+  newRole?: UserRole;
+  source?: string;
+  timestamp?: string;
+}
 
 export interface AdminCategory {
   id: string;
@@ -616,4 +653,67 @@ export function deleteAdminExamChapter(chapterId: string) {
       auth: true,
     }
   );
+}
+
+// ---------------- Super Admin User & Role Management ----------------
+export function fetchSuperAdminList() {
+  return apiRequest<{ counts: RoleCounts; admins: AdminManagedUser[] }>(
+    "/api/admin/super/admins",
+    {
+      method: "GET",
+      auth: true,
+    }
+  );
+}
+
+export function fetchSuperAdminUsers(params?: {
+  search?: string;
+  role?: "ALL" | UserRole;
+  page?: number;
+  limit?: number;
+}) {
+  const sp = new URLSearchParams();
+  if (params?.search) sp.set("search", params.search);
+  if (params?.role) sp.set("role", params.role);
+  if (params?.page) sp.set("page", String(params.page));
+  if (params?.limit) sp.set("limit", String(params.limit));
+  const qs = sp.toString() ? `?${sp.toString()}` : "";
+  return apiRequest<{
+    counts: RoleCounts;
+    users: AdminManagedUser[];
+    pagination: PaginationMeta;
+  }>(`/api/admin/super/users${qs}`, {
+    method: "GET",
+    auth: true,
+  });
+}
+
+export function promoteUserToAdmin(userId: string) {
+  return apiRequest<{ message: string; user: AdminManagedUser }>(
+    `/api/admin/super/users/${encodeURIComponent(userId)}/promote`,
+    {
+      method: "POST",
+      auth: true,
+    }
+  );
+}
+
+export function demoteAdminToStudent(userId: string) {
+  return apiRequest<{ message: string; user: AdminManagedUser }>(
+    `/api/admin/super/users/${encodeURIComponent(userId)}/demote`,
+    {
+      method: "POST",
+      auth: true,
+    }
+  );
+}
+
+export function fetchRoleAuditLogs(page = 1, limit = 15) {
+  return apiRequest<{
+    logs: Array<Omit<AdminAuditLog, "details"> & { details: RoleAuditDetails | null }>;
+    pagination: PaginationMeta;
+  }>(`/api/admin/super/audit-logs?page=${page}&limit=${limit}`, {
+    method: "GET",
+    auth: true,
+  });
 }

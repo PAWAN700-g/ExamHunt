@@ -11,13 +11,19 @@ export interface PaginationMeta {
   hasPrevPage: boolean;
 }
 
+export type UserRole = "STUDENT" | "ADMIN" | "SUPER_ADMIN";
+
 export type AuthUser = {
   id: string;
   email: string;
-  role: "STUDENT" | "ADMIN";
+  role: UserRole;
   fullName: string;
   targetExam?: string;
 };
+
+export function isAdminRole(role?: string | null): boolean {
+  return role === "ADMIN" || role === "SUPER_ADMIN";
+}
 
 export class ApiError extends Error {
   status: number;

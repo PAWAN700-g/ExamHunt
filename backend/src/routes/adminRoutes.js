@@ -1,10 +1,15 @@
 const express = require("express");
 const router = express.Router();
 const adminController = require("../controllers/adminController");
-const { protect, requireRole } = require("../middleware/authMiddleware");
+const superAdminController = require("../controllers/superAdminController");
+const {
+  protect,
+  requireRole,
+  requireSuperAdmin,
+} = require("../middleware/authMiddleware");
 
-// Strictly enforce authentication + ADMIN role on every admin route
-router.use(protect, requireRole("ADMIN"));
+// Strictly enforce authentication + ADMIN or SUPER_ADMIN role on admin routes
+router.use(protect, requireRole("ADMIN", "SUPER_ADMIN"));
 
 router.get("/overview", adminController.getOverview);
 
@@ -41,7 +46,26 @@ router.post("/questions/import/confirm", adminController.confirmQuestionImport);
 
 router.get("/students", adminController.listStudents);
 router.get("/results", adminController.listResults);
-router.get("/audit-logs", adminController.getAuditLogs);
-router.get("/settings", adminController.getSettings);
+router.get("/audit-logs", requireSuperAdmin, adminController.getAuditLogs);
+router.get("/settings", requireSuperAdmin, adminController.getSettings);
+
+// Super Admin Management Routes (strictly SUPER_ADMIN only)
+router.get("/super/admins", requireSuperAdmin, superAdminController.listAdmins);
+router.get("/super/users", requireSuperAdmin, superAdminController.listUsers);
+router.post(
+  "/super/users/:userId/promote",
+  requireSuperAdmin,
+  superAdminController.promoteToAdmin
+);
+router.post(
+  "/super/users/:userId/demote",
+  requireSuperAdmin,
+  superAdminController.demoteToStudent
+);
+router.get(
+  "/super/audit-logs",
+  requireSuperAdmin,
+  superAdminController.listRoleAuditLogs
+);
 
 module.exports = router;
