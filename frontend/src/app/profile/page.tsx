@@ -7,17 +7,33 @@ import {
   updateProfile,
   fetchTestPerformance,
   EXAM_OPTIONS,
+  PREPARATION_LEVEL_OPTIONS,
+  DAILY_STUDY_OPTIONS,
+  PREFERRED_LANGUAGE_OPTIONS,
+  formatPreparationLevelLabel,
+  formatStudyDurationLabel,
+  type PreferredLanguage,
+  type PreparationLevel,
   type UserProfile,
   type PerformanceSummary,
   type TestAttemptItem,
 } from "../../lib/profileApi";
+import { fetchExamCatalog, type CatalogCategoryGroup } from "../../lib/examCatalogApi";
+import { useStudentTheme } from "../../lib/studentTheme";
+import { ThemeToggleButton } from "../components/onboarding/ThemeToggleButton";
 import { getAuthToken, getSafeImageSrc, logoutUser } from "../../lib/apiClient";
+import {
+  clearTourStatusForRestart,
+  resolveTourUserKey,
+} from "../../lib/studentTour";
 import { PaginationControls } from "../components/PaginationControls";
 
 export default function ProfilePage() {
   const router = useRouter();
+  const { darkMode, toggleTheme } = useStudentTheme("light");
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [catalogCategories, setCatalogCategories] = useState<CatalogCategoryGroup[]>([]);
   const [performance, setPerformance] = useState<PerformanceSummary | null>(null);
   const [attemptsPage, setAttemptsPage] = useState(1);
   const [perfLoading, setPerfLoading] = useState(false);
@@ -28,11 +44,26 @@ export default function ProfilePage() {
   const [selectedFilterExam, setSelectedFilterExam] = useState<string>("All");
   const [hoveredAttempt, setHoveredAttempt] = useState<TestAttemptItem | null>(null);
 
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<{
+    fullName: string;
+    age: string;
+    school: string;
+    targetExam: string;
+    targetExamSlugs: string[];
+    targetExamDate: string;
+    preparationLevel: PreparationLevel | "";
+    dailyStudyMinutes: string;
+    preferredLanguage: PreferredLanguage;
+  }>({
     fullName: "",
     age: "",
     school: "",
-    targetExam: "JEE Mains",
+    targetExam: "",
+    targetExamSlugs: [],
+    targetExamDate: "",
+    preparationLevel: "",
+    dailyStudyMinutes: "",
+    preferredLanguage: "English",
   });
 
   const normalizeExamName = (name: string = "") => {
@@ -80,16 +111,30 @@ export default function ProfilePage() {
     Promise.all([
       fetchProfile(),
       fetchTestPerformance({ page: 1, limit: 20, sort: "desc" }),
+      fetchExamCatalog().catch(() => null),
     ])
-      .then(([profData, perfData]) => {
+      .then(([profData, perfData, catalogData]) => {
         setProfile(profData);
         setPerformance(perfData);
+        if (catalogData?.categories) {
+          setCatalogCategories(catalogData.categories);
+        }
 
         setForm({
           fullName: profData.fullName,
           age: profData.age != null ? String(profData.age) : "",
           school: profData.school || "",
-          targetExam: profData.targetExam || "JEE Mains",
+          targetExam: profData.targetExam || "",
+          targetExamSlugs: Array.isArray(profData.targetExamSlugs)
+            ? profData.targetExamSlugs
+            : [],
+          targetExamDate: profData.targetExamDate || "",
+          preparationLevel: profData.preparationLevel || "",
+          dailyStudyMinutes:
+            profData.dailyStudyMinutes != null
+              ? String(profData.dailyStudyMinutes)
+              : "",
+          preferredLanguage: profData.preferredLanguage || "English",
         });
       })
       .catch((err) => {
@@ -154,10 +199,36 @@ export default function ProfilePage() {
         fullName: form.fullName,
         age: form.age === "" ? null : parseInt(form.age, 10),
         school: form.school,
-        targetExam: form.targetExam,
+        ...(form.targetExamSlugs.length > 0
+          ? { targetExamSlugs: form.targetExamSlugs }
+          : form.targetExam
+          ? { targetExam: form.targetExam }
+          : { targetExamSlugs: [] }),
+        targetExamDate: form.targetExamDate.trim() ? form.targetExamDate.trim() : null,
+        preparationLevel: form.preparationLevel || null,
+        dailyStudyMinutes: form.dailyStudyMinutes
+          ? parseInt(form.dailyStudyMinutes, 10)
+          : null,
+        preferredLanguage: form.preferredLanguage,
       });
 
       setProfile(updated);
+      setForm({
+        fullName: updated.fullName,
+        age: updated.age != null ? String(updated.age) : "",
+        school: updated.school || "",
+        targetExam: updated.targetExam || "",
+        targetExamSlugs: Array.isArray(updated.targetExamSlugs)
+          ? updated.targetExamSlugs
+          : [],
+        targetExamDate: updated.targetExamDate || "",
+        preparationLevel: updated.preparationLevel || "",
+        dailyStudyMinutes:
+          updated.dailyStudyMinutes != null
+            ? String(updated.dailyStudyMinutes)
+            : "",
+        preferredLanguage: updated.preferredLanguage || "English",
+      });
       setIsEditing(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save");
@@ -260,12 +331,22 @@ export default function ProfilePage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f5f8fc]">
-        <div className="rounded-2xl bg-white px-8 py-6 shadow-sm">
+      <div
+        className={`flex min-h-screen items-center justify-center transition-colors ${
+          darkMode ? "bg-[#090d1f] text-slate-100" : "bg-[#f5f8fc] text-slate-900"
+        }`}
+      >
+        <div
+          className={`rounded-2xl border px-8 py-6 shadow-sm ${
+            darkMode
+              ? "border-indigo-500/25 bg-[#111833]"
+              : "border-slate-200 bg-white"
+          }`}
+        >
           <div className="flex items-center gap-3">
-            <div className="h-5 w-5 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
-            <p className="text-sm font-medium text-slate-500">
-              Loading profile & performance data...
+            <div className="h-5 w-5 animate-spin rounded-full border-2 border-indigo-500 border-t-transparent" />
+            <p className={`text-sm font-medium ${darkMode ? "text-slate-300" : "text-slate-500"}`}>
+              Loading profile &amp; performance data...
             </p>
           </div>
         </div>
@@ -273,17 +354,40 @@ export default function ProfilePage() {
     );
   }
 
+  const labelClass = `mb-2 block text-sm font-semibold ${
+    darkMode ? "text-slate-200" : "text-slate-700"
+  }`;
+  const fieldClass = darkMode
+    ? "w-full rounded-2xl border border-slate-700 bg-[#0d142c] py-3.5 px-4 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-violet-400 focus:ring-4 focus:ring-indigo-500/20"
+    : "w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 px-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50";
+  const fieldWithIconClass = darkMode
+    ? "w-full rounded-2xl border border-slate-700 bg-[#0d142c] py-3.5 pl-11 pr-4 text-sm text-slate-100 outline-none transition placeholder:text-slate-500 focus:border-violet-400 focus:ring-4 focus:ring-indigo-500/20"
+    : "w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50";
+
   return (
-    <div className="min-h-screen bg-[#f5f8fc] px-4 py-6 sm:px-6 lg:px-8">
-      <div className="mx-auto grid max-w-[1450px] gap-6 lg:grid-cols-[300px_minmax(0,1fr)]">
+    <div
+      className={`min-h-screen px-4 py-6 sm:px-6 lg:px-8 transition-colors duration-200 ${
+        darkMode ? "bg-[#090d1f] text-slate-100" : "bg-[#f5f8fc] text-slate-900"
+      }`}
+    >
+      <div className="mx-auto grid max-w-[1450px] gap-6 xl:grid-cols-[290px_minmax(0,1fr)]">
 
         {/* =========================================================
             LEFT SIDEBAR
         ========================================================= */}
-        <aside className="relative overflow-hidden rounded-[28px] border border-slate-200/80 bg-white shadow-[0_10px_40px_rgba(15,23,42,0.06)]">
+        <aside
+          className={`relative overflow-hidden rounded-[28px] border shadow-[0_10px_40px_rgba(15,23,42,0.06)] ${
+            darkMode
+              ? "border-indigo-500/25 bg-[#111833] text-slate-100"
+              : "border-slate-200/80 bg-white text-slate-900"
+          }`}
+        >
+          <div className="flex justify-end px-5 pt-4">
+            <ThemeToggleButton darkMode={darkMode} onToggle={toggleTheme} />
+          </div>
 
           {/* Top profile */}
-          <div className="px-6 pb-6 pt-8 text-center">
+          <div className="px-6 pb-6 pt-3 text-center">
 
             {/* Avatar */}
             <div className="relative mx-auto h-24 w-24">
@@ -303,23 +407,33 @@ export default function ProfilePage() {
               <span className="absolute bottom-1 right-1 h-4 w-4 rounded-full border-[3px] border-white bg-emerald-500" />
             </div>
 
-            <h1 className="mt-5 text-[22px] font-bold tracking-tight text-slate-900">
+            <h1
+              className={`mt-5 text-[22px] font-bold tracking-tight ${
+                darkMode ? "text-white" : "text-slate-900"
+              }`}
+            >
               {profile?.fullName || "Student"}
             </h1>
 
-            <p className="mt-1 truncate text-sm text-slate-500">
+            <p className={`mt-1 truncate text-sm ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
               {profile?.email || "No email linked"}
             </p>
           </div>
 
           {/* Divider */}
-          <div className="mx-6 border-t border-slate-100" />
+          <div className={`mx-6 border-t ${darkMode ? "border-slate-800" : "border-slate-100"}`} />
 
           {/* Quick information */}
           <div className="space-y-3 px-6 py-6">
 
             {/* Exam */}
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:bg-slate-50">
+            <div
+              className={`flex items-center gap-3 rounded-2xl border p-3.5 transition ${
+                darkMode
+                  ? "border-slate-800 bg-[#0d142c]"
+                  : "border-slate-100 bg-slate-50/70 hover:bg-slate-50"
+              }`}
+            >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-100 text-blue-600">
                 <TargetIcon />
               </div>
@@ -328,14 +442,24 @@ export default function ProfilePage() {
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Exam Focus
                 </p>
-                <p className="mt-0.5 truncate text-sm font-semibold text-slate-800">
+                <p
+                  className={`mt-0.5 truncate text-sm font-semibold ${
+                    darkMode ? "text-slate-100" : "text-slate-800"
+                  }`}
+                >
                   {profile?.targetExam || "Not set"}
                 </p>
               </div>
             </div>
 
             {/* Age */}
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:bg-slate-50">
+            <div
+              className={`flex items-center gap-3 rounded-2xl border p-3.5 transition ${
+                darkMode
+                  ? "border-slate-800 bg-[#0d142c]"
+                  : "border-slate-100 bg-slate-50/70 hover:bg-slate-50"
+              }`}
+            >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600">
                 <CalendarIcon />
               </div>
@@ -344,14 +468,24 @@ export default function ProfilePage() {
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Age
                 </p>
-                <p className="mt-0.5 text-sm font-semibold text-slate-800">
+                <p
+                  className={`mt-0.5 text-sm font-semibold ${
+                    darkMode ? "text-slate-100" : "text-slate-800"
+                  }`}
+                >
                   {profile?.age ?? "Not set"}
                 </p>
               </div>
             </div>
 
             {/* School */}
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-100 bg-slate-50/70 p-3.5 transition hover:bg-slate-50">
+            <div
+              className={`flex items-center gap-3 rounded-2xl border p-3.5 transition ${
+                darkMode
+                  ? "border-slate-800 bg-[#0d142c]"
+                  : "border-slate-100 bg-slate-50/70 hover:bg-slate-50"
+              }`}
+            >
               <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-100 text-violet-600">
                 <SchoolIcon />
               </div>
@@ -360,7 +494,11 @@ export default function ProfilePage() {
                 <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   School
                 </p>
-                <p className="mt-0.5 truncate text-sm font-semibold text-slate-800">
+                <p
+                  className={`mt-0.5 truncate text-sm font-semibold ${
+                    darkMode ? "text-slate-100" : "text-slate-800"
+                  }`}
+                >
                   {profile?.school || "Not set"}
                 </p>
               </div>
@@ -378,8 +516,53 @@ export default function ProfilePage() {
             </button>
 
             <button
+              type="button"
+              onClick={() => router.push("/onboarding?mode=edit")}
+              className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 text-sm font-semibold transition cursor-pointer ${
+                darkMode
+                  ? "border-violet-500/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+                  : "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+              }`}
+            >
+              Edit Preparation Preferences
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                clearTourStatusForRestart(
+                  resolveTourUserKey(profile?.id, profile?.email)
+                );
+                router.push("/pages/dashboard?tour=start");
+              }}
+              className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 text-sm font-semibold transition cursor-pointer ${
+                darkMode
+                  ? "border-indigo-500/35 bg-[#0d142c] text-indigo-300 hover:bg-indigo-500/15"
+                  : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+              }`}
+            >
+              Restart Website Tour
+            </button>
+
+            <button
+              type="button"
+              onClick={() => router.push("/pages/dashboard/guide")}
+              className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 text-sm font-semibold transition cursor-pointer ${
+                darkMode
+                  ? "border-slate-800 bg-[#0d142c] text-slate-300 hover:border-indigo-500/40"
+                  : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              Open Student Guide &amp; FAQ
+            </button>
+
+            <button
               onClick={handleLogout}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3.5 text-sm font-semibold text-red-500 transition hover:border-red-100 hover:bg-red-50"
+              className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl border px-4 py-3.5 text-sm font-semibold transition cursor-pointer ${
+                darkMode
+                  ? "border-rose-500/30 bg-[#0d142c] text-rose-400 hover:bg-rose-500/15"
+                  : "border-slate-200 bg-white text-red-500 hover:border-red-100 hover:bg-red-50"
+              }`}
             >
               <LogoutIcon />
               Log Out
@@ -387,7 +570,11 @@ export default function ProfilePage() {
 
             <button
               onClick={() => router.push("/pages/dashboard")}
-              className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3.5 text-sm font-semibold text-white transition hover:bg-slate-800"
+              className={`mt-3 flex w-full items-center justify-center gap-2 rounded-2xl px-4 py-3.5 text-sm font-semibold text-white transition cursor-pointer ${
+                darkMode
+                  ? "bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500"
+                  : "bg-slate-900 hover:bg-slate-800"
+              }`}
             >
               <ArrowLeftIcon />
               Back to Dashboard
@@ -395,38 +582,74 @@ export default function ProfilePage() {
           </div>
 
           {/* Decorative bottom */}
-          <div className="relative h-24 overflow-hidden bg-gradient-to-r from-blue-50 via-indigo-50 to-slate-50">
-            <div className="absolute -bottom-12 left-[-20px] h-28 w-40 rotate-[-8deg] rounded-[50%] bg-blue-100" />
-            <div className="absolute -bottom-14 left-24 h-32 w-48 rotate-[8deg] rounded-[50%] bg-indigo-100" />
-            <div className="absolute -bottom-16 right-[-30px] h-36 w-48 rotate-[-5deg] rounded-[50%] bg-blue-200/50" />
+          <div
+            className={`relative h-24 overflow-hidden ${
+              darkMode
+                ? "bg-gradient-to-r from-[#0d142c] via-indigo-950/60 to-[#0d142c]"
+                : "bg-gradient-to-r from-blue-50 via-indigo-50 to-slate-50"
+            }`}
+          >
+            <div
+              className={`absolute -bottom-12 left-[-20px] h-28 w-40 rotate-[-8deg] rounded-[50%] ${
+                darkMode ? "bg-indigo-500/15" : "bg-blue-100"
+              }`}
+            />
+            <div
+              className={`absolute -bottom-14 left-24 h-32 w-48 rotate-[8deg] rounded-[50%] ${
+                darkMode ? "bg-violet-500/15" : "bg-indigo-100"
+              }`}
+            />
+            <div
+              className={`absolute -bottom-16 right-[-30px] h-36 w-48 rotate-[-5deg] rounded-[50%] ${
+                darkMode ? "bg-blue-500/10" : "bg-blue-200/50"
+              }`}
+            />
           </div>
         </aside>
 
         {/* =========================================================
             MAIN CONTENT
         ========================================================= */}
-        <main className="min-w-0 rounded-[28px] border border-slate-200/80 bg-white px-6 py-7 shadow-[0_10px_40px_rgba(15,23,42,0.06)] sm:px-8 lg:px-10 lg:py-9 space-y-8">
+        <main
+          className={`min-w-0 rounded-[28px] border px-6 py-7 shadow-[0_10px_40px_rgba(15,23,42,0.06)] sm:px-8 lg:px-10 lg:py-9 space-y-8 transition-colors ${
+            darkMode
+              ? "border-indigo-500/25 bg-[#111833] text-slate-100"
+              : "border-slate-200/80 bg-white text-slate-900"
+          }`}
+        >
 
           {/* Header */}
-          <div className="flex flex-col gap-5 border-b border-slate-100 pb-7 sm:flex-row sm:items-center sm:justify-between">
+          <div
+            className={`flex flex-col gap-5 border-b pb-7 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between ${
+              darkMode ? "border-indigo-500/20" : "border-slate-100"
+            }`}
+          >
 
-            <div className="flex items-start gap-4">
+            <div className="flex min-w-0 flex-1 items-start gap-4">
 
               {/* Header icon */}
-              <div className="hidden h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-blue-50 text-blue-600 sm:flex">
+              <div
+                className={`hidden h-14 w-14 shrink-0 items-center justify-center rounded-2xl sm:flex ${
+                  darkMode ? "bg-indigo-500/20 text-indigo-300" : "bg-blue-50 text-blue-600"
+                }`}
+              >
                 <UserIcon />
               </div>
 
-              <div>
-                <p className="text-xs font-bold uppercase tracking-[0.25em] text-blue-500">
-                  Profile & Performance Analytics
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase tracking-[0.25em] text-indigo-400">
+                  Profile &amp; Performance Analytics
                 </p>
 
-                <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-900">
+                <h2
+                  className={`mt-1 text-3xl font-bold tracking-tight ${
+                    darkMode ? "text-white" : "text-slate-900"
+                  }`}
+                >
                   {isEditing ? "Edit your profile" : "Student Dashboard & Test History"}
                 </h2>
 
-                <p className="mt-1.5 text-sm text-slate-500">
+                <p className={`mt-1.5 text-sm ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
                   {isEditing
                     ? "Update your personal and academic information."
                     : "Track your test results, maximum marks achieved, and performance progression graph."}
@@ -438,13 +661,23 @@ export default function ProfilePage() {
             {!isEditing ? (
               <button
                 onClick={() => setIsEditing(true)}
-                className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border border-blue-200 bg-white px-5 py-3 text-sm font-semibold text-blue-600 transition hover:bg-blue-50"
+                className={`inline-flex shrink-0 items-center justify-center gap-2 rounded-xl border px-5 py-3 text-sm font-semibold transition cursor-pointer ${
+                  darkMode
+                    ? "border-indigo-500/35 bg-[#0d142c] text-indigo-300 hover:bg-indigo-500/20"
+                    : "border-blue-200 bg-white text-blue-600 hover:bg-blue-50"
+                }`}
               >
                 <EditIcon />
                 Edit Profile
               </button>
             ) : (
-              <span className="inline-flex w-fit items-center gap-2 rounded-full bg-amber-50 px-4 py-2 text-xs font-bold uppercase tracking-wider text-amber-600">
+              <span
+                className={`inline-flex w-fit items-center gap-2 rounded-full px-4 py-2 text-xs font-bold uppercase tracking-wider ${
+                  darkMode
+                    ? "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+                    : "bg-amber-50 text-amber-600"
+                }`}
+              >
                 <span className="h-2 w-2 rounded-full bg-amber-500" />
                 Editing
               </span>
@@ -453,7 +686,13 @@ export default function ProfilePage() {
 
           {/* Error */}
           {error && (
-            <div className="flex items-start gap-3 rounded-2xl border border-red-100 bg-red-50 p-4 text-sm text-red-600">
+            <div
+              className={`flex items-start gap-3 rounded-2xl border p-4 text-sm ${
+                darkMode
+                  ? "border-red-500/35 bg-red-950/40 text-red-200"
+                  : "border-red-100 bg-red-50 text-red-600"
+              }`}
+            >
               <ErrorIcon />
               <span>{error}</span>
             </div>
@@ -471,7 +710,7 @@ export default function ProfilePage() {
 
                 {/* Full Name */}
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label className={labelClass}>
                     Full Name
                   </label>
 
@@ -489,7 +728,7 @@ export default function ProfilePage() {
                           fullName: e.target.value,
                         })
                       }
-                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50"
+                      className={fieldWithIconClass}
                       placeholder="Enter your name"
                     />
                   </div>
@@ -497,7 +736,7 @@ export default function ProfilePage() {
 
                 {/* Age */}
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label className={labelClass}>
                     Age
                   </label>
 
@@ -517,16 +756,16 @@ export default function ProfilePage() {
                           age: e.target.value,
                         })
                       }
-                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50"
+                      className={fieldWithIconClass}
                       placeholder="Enter your age"
                     />
                   </div>
                 </div>
 
-                {/* Exam */}
+            {/* Exam */}
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
-                    Exam Preparing For
+                  <label className={labelClass}>
+                    Primary Target Exam
                   </label>
 
                   <div className="relative">
@@ -536,19 +775,41 @@ export default function ProfilePage() {
 
                     <select
                       value={form.targetExam}
-                      onChange={(e) =>
-                        setForm({
-                          ...form,
-                          targetExam: e.target.value,
-                        })
-                      }
-                      className="w-full appearance-none rounded-2xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-10 text-sm text-slate-900 outline-none transition focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50"
+                      onChange={(e) => {
+                        const selectedName = e.target.value;
+                        const flat = catalogCategories.flatMap((c) => c.exams);
+                        const match = flat.find(
+                          (ex) => ex.displayName === selectedName || ex.name === selectedName
+                        );
+                        setForm((prev) => ({
+                          ...prev,
+                          targetExam: selectedName,
+                          targetExamSlugs: match?.slug
+                            ? [
+                                match.slug,
+                                ...prev.targetExamSlugs.filter((s) => s !== match.slug),
+                              ].slice(0, 10)
+                            : prev.targetExamSlugs,
+                        }));
+                      }}
+                      className={`${fieldWithIconClass} appearance-none pr-10`}
                     >
-                      {EXAM_OPTIONS.map((exam) => (
-                        <option key={exam} value={exam}>
-                          {exam}
-                        </option>
-                      ))}
+                      <option value="">Not set</option>
+                      {catalogCategories.length > 0
+                        ? catalogCategories.map((cat) => (
+                            <optgroup key={cat.id} label={cat.name}>
+                              {cat.exams.map((ex) => (
+                                <option key={ex.id} value={ex.displayName}>
+                                  {ex.displayName}
+                                </option>
+                              ))}
+                            </optgroup>
+                          ))
+                        : EXAM_OPTIONS.map((exam) => (
+                            <option key={exam} value={exam}>
+                              {exam}
+                            </option>
+                          ))}
                     </select>
 
                     <div className="pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 text-slate-400">
@@ -559,7 +820,7 @@ export default function ProfilePage() {
 
                 {/* School */}
                 <div>
-                  <label className="mb-2 block text-sm font-semibold text-slate-700">
+                  <label className={labelClass}>
                     School / College
                   </label>
 
@@ -577,19 +838,189 @@ export default function ProfilePage() {
                           school: e.target.value,
                         })
                       }
-                      className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-3.5 pl-11 pr-4 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-blue-500 focus:bg-white focus:ring-4 focus:ring-blue-50"
+                      className={fieldWithIconClass}
                       placeholder="Enter your school or college"
                     />
                   </div>
                 </div>
+
+                {/* Preparation Level */}
+                <div>
+                  <label className={labelClass}>
+                    Preparation Level
+                  </label>
+                  <select
+                    value={form.preparationLevel}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        preparationLevel: e.target.value as PreparationLevel | "",
+                      })
+                    }
+                    className={fieldClass}
+                  >
+                    <option value="">Not set</option>
+                    {PREPARATION_LEVEL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Daily Study Goal */}
+                <div>
+                  <label className={labelClass}>
+                    Daily Study Goal
+                  </label>
+                  <select
+                    value={form.dailyStudyMinutes}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        dailyStudyMinutes: e.target.value,
+                      })
+                    }
+                    className={fieldClass}
+                  >
+                    <option value="">Not set</option>
+                    {DAILY_STUDY_OPTIONS.map((opt) => (
+                      <option key={opt.minutes} value={String(opt.minutes)}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Target Exam Date */}
+                <div>
+                  <label className={labelClass}>
+                    Target Exam Date
+                  </label>
+                  <input
+                    type="date"
+                    value={form.targetExamDate}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        targetExamDate: e.target.value,
+                      })
+                    }
+                    className={fieldClass}
+                  />
+                </div>
+
+                {/* Preferred Language */}
+                <div>
+                  <label className={labelClass}>
+                    Preferred Study Language
+                  </label>
+                  <select
+                    value={form.preferredLanguage}
+                    onChange={(e) =>
+                      setForm({
+                        ...form,
+                        preferredLanguage: e.target.value as PreferredLanguage,
+                      })
+                    }
+                    className={fieldClass}
+                  >
+                    {PREFERRED_LANGUAGE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
+
+              {catalogCategories.length > 0 && (
+                <div
+                  className={`mt-5 rounded-2xl border p-4 ${
+                    darkMode
+                      ? "border-slate-800 bg-[#0d142c]"
+                      : "border-slate-200 bg-slate-50/60"
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                    <span
+                      className={`text-xs font-bold uppercase tracking-wider ${
+                        darkMode ? "text-slate-300" : "text-slate-600"
+                      }`}
+                    >
+                      Selected Target Exams ({form.targetExamSlugs.length}/10)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => router.push("/onboarding?mode=edit")}
+                      className="text-xs font-bold text-indigo-400 hover:underline cursor-pointer"
+                    >
+                      Open 5-Step Preference Wizard &rarr;
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {catalogCategories.flatMap((cat) => cat.exams).map((ex) => {
+                      const idx = form.targetExamSlugs.indexOf(ex.slug);
+                      const active = idx !== -1;
+                      return (
+                        <button
+                          key={ex.id}
+                          type="button"
+                          onClick={() => {
+                            setForm((prev) => {
+                              if (prev.targetExamSlugs.includes(ex.slug)) {
+                                const remaining = prev.targetExamSlugs.filter(
+                                  (s) => s !== ex.slug
+                                );
+                                const nextPrimarySlug = remaining[0];
+                                const nextPrimaryObj = catalogCategories
+                                  .flatMap((c) => c.exams)
+                                  .find((item) => item.slug === nextPrimarySlug);
+                                return {
+                                  ...prev,
+                                  targetExamSlugs: remaining,
+                                  targetExam: nextPrimaryObj?.displayName || "",
+                                };
+                              }
+                              if (prev.targetExamSlugs.length >= 10) return prev;
+                              const nextSlugs = [...prev.targetExamSlugs, ex.slug];
+                              return {
+                                ...prev,
+                                targetExamSlugs: nextSlugs,
+                                targetExam:
+                                  nextSlugs.length === 1
+                                    ? ex.displayName
+                                    : prev.targetExam || ex.displayName,
+                              };
+                            });
+                          }}
+                          className={`rounded-xl border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                            active
+                              ? "border-indigo-500 bg-indigo-600 text-white"
+                              : darkMode
+                              ? "border-slate-700 bg-[#111833] text-slate-300 hover:border-indigo-400"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-indigo-300"
+                          }`}
+                        >
+                          {ex.displayName}
+                          {idx === 0 && " (Primary)"}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               {/* Form buttons */}
               <div className="mt-8 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
                 <button
                   type="button"
                   onClick={() => setIsEditing(false)}
-                  className="rounded-2xl border border-slate-200 bg-white px-6 py-3.5 text-sm font-semibold text-slate-600 transition hover:bg-slate-50"
+                  className={`rounded-2xl border px-6 py-3.5 text-sm font-semibold transition cursor-pointer ${
+                    darkMode
+                      ? "border-slate-700 bg-[#0d142c] text-slate-200 hover:bg-slate-800"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                  }`}
                 >
                   Cancel
                 </button>
@@ -618,36 +1049,131 @@ export default function ProfilePage() {
               {/* READ MODE: PROFILE CARDS */}
               <div className="grid gap-5 md:grid-cols-2">
                 <ProfileCard
+                  darkMode={darkMode}
                   icon={<UserIcon />}
-                  iconBg="bg-blue-50"
-                  iconColor="text-blue-600"
+                  iconBg={darkMode ? "bg-blue-500/20" : "bg-blue-50"}
+                  iconColor={darkMode ? "text-blue-400" : "text-blue-600"}
                   label="Full Name"
                   value={profile?.fullName || "Not available"}
                 />
 
                 <ProfileCard
+                  darkMode={darkMode}
                   icon={<CalendarIcon />}
-                  iconBg="bg-emerald-50"
-                  iconColor="text-emerald-600"
+                  iconBg={darkMode ? "bg-emerald-500/20" : "bg-emerald-50"}
+                  iconColor={darkMode ? "text-emerald-400" : "text-emerald-600"}
                   label="Age"
                   value={profile?.age != null ? String(profile.age) : "Not set"}
                 />
 
                 <ProfileCard
+                  darkMode={darkMode}
                   icon={<BookIcon />}
-                  iconBg="bg-violet-50"
-                  iconColor="text-violet-600"
+                  iconBg={darkMode ? "bg-violet-500/20" : "bg-violet-50"}
+                  iconColor={darkMode ? "text-violet-400" : "text-violet-600"}
                   label="Exam Focus"
                   value={profile?.targetExam || "Not set"}
                 />
 
                 <ProfileCard
+                  darkMode={darkMode}
                   icon={<SchoolIcon />}
-                  iconBg="bg-orange-50"
-                  iconColor="text-orange-500"
+                  iconBg={darkMode ? "bg-orange-500/20" : "bg-orange-50"}
+                  iconColor={darkMode ? "text-orange-400" : "text-orange-500"}
                   label="School / College"
                   value={profile?.school || "Not set"}
                 />
+
+                <ProfileCard
+                  darkMode={darkMode}
+                  icon={<BookIcon />}
+                  iconBg={darkMode ? "bg-indigo-500/20" : "bg-indigo-50"}
+                  iconColor={darkMode ? "text-indigo-300" : "text-indigo-600"}
+                  label="Preparation Level"
+                  value={formatPreparationLevelLabel(profile?.preparationLevel)}
+                />
+
+                <ProfileCard
+                  darkMode={darkMode}
+                  icon={<CalendarIcon />}
+                  iconBg={darkMode ? "bg-amber-500/20" : "bg-amber-50"}
+                  iconColor={darkMode ? "text-amber-400" : "text-amber-600"}
+                  label="Daily Study Goal"
+                  value={formatStudyDurationLabel(profile?.dailyStudyMinutes)}
+                />
+
+                <ProfileCard
+                  darkMode={darkMode}
+                  icon={<BookIcon />}
+                  iconBg={darkMode ? "bg-purple-500/20" : "bg-purple-50"}
+                  iconColor={darkMode ? "text-purple-400" : "text-purple-600"}
+                  label="Preferred Language"
+                  value={profile?.preferredLanguage || "English"}
+                />
+
+                <ProfileCard
+                  darkMode={darkMode}
+                  icon={<CalendarIcon />}
+                  iconBg={darkMode ? "bg-cyan-500/20" : "bg-cyan-50"}
+                  iconColor={darkMode ? "text-cyan-400" : "text-cyan-600"}
+                  label="Target Exam Date"
+                  value={
+                    profile?.targetExamDate
+                      ? `${profile.targetExamDate}${
+                          profile.daysRemaining != null
+                            ? ` (${profile.daysRemaining}d left)`
+                            : ""
+                        }`
+                      : "Not set"
+                  }
+                />
+              </div>
+
+              {/* Preparation Preferences Quick Bar */}
+              <div
+                className={`flex flex-wrap items-center justify-between gap-3 rounded-2xl border p-4 ${
+                  darkMode
+                    ? "border-indigo-500/30 bg-[#0d142c]"
+                    : "border-indigo-100 bg-indigo-50/40"
+                }`}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider ${
+                      darkMode ? "text-indigo-300" : "text-indigo-700"
+                    }`}
+                  >
+                    Selected Exams:
+                  </span>
+                  {profile?.targetExams && profile.targetExams.length > 0 ? (
+                    profile.targetExams.map((ex, idx) => (
+                      <span
+                        key={ex.slug}
+                        className={`rounded-xl border px-2.5 py-1 text-xs font-bold ${
+                          idx === 0
+                            ? "border-indigo-500 bg-indigo-600 text-white"
+                            : darkMode
+                            ? "border-slate-700 bg-[#111833] text-slate-200"
+                            : "border-slate-200 bg-white text-slate-700"
+                        }`}
+                      >
+                        {ex.displayName}
+                        {idx === 0 && " (Primary)"}
+                      </span>
+                    ))
+                  ) : (
+                    <span className={`text-xs font-medium ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+                      {profile?.targetExam || "No exams selected"}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => router.push("/onboarding?mode=edit")}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-4 py-2 text-xs font-bold text-white hover:from-indigo-500 hover:to-violet-500 transition cursor-pointer"
+                >
+                  Edit Preparation Preferences
+                </button>
               </div>
 
               
@@ -655,29 +1181,48 @@ export default function ProfilePage() {
               {/* =========================================================
                   TEST PERFORMANCE & HIGHEST MARKS SECTION
               ========================================================= */}
-              <div className="space-y-6 pt-4 border-t border-slate-100">
+              <div
+                className={`space-y-6 pt-4 border-t ${
+                  darkMode ? "border-indigo-500/20" : "border-slate-100"
+                }`}
+              >
 
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                   <div>
-                    <h3 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+                    <h3
+                      className={`text-xl font-bold flex items-center gap-2 ${
+                        darkMode ? "text-white" : "text-slate-900"
+                      }`}
+                    >
                       <TrophyIcon className="text-amber-500" />
-                      Test Performance & High Scores
+                      Test Performance &amp; High Scores
                     </h3>
-                    <p className="text-xs text-slate-500 mt-1">
+                    <p className={`text-xs mt-1 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
                       Historical results, peak score records, and exam-by-exam analytics.
                     </p>
                   </div>
 
                   {/* Filter Tabs */}
-                  <div className="flex flex-wrap items-center gap-1 rounded-2xl bg-slate-100/80 p-1.5 border border-slate-200/60">
+                  <div
+                    className={`flex flex-wrap items-center gap-1 rounded-2xl p-1.5 border ${
+                      darkMode
+                        ? "border-slate-800 bg-[#0d142c]"
+                        : "border-slate-200/60 bg-slate-100/80"
+                    }`}
+                  >
                     {dynamicFilterTabs.map((tab) => (
                       <button
                         key={tab}
                         onClick={() => handleExamFilterChange(tab)}
-                        className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${selectedFilterExam === tab
-                            ? "bg-white text-blue-600 shadow-sm"
+                        className={`rounded-xl px-3.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                          selectedFilterExam === tab
+                            ? darkMode
+                              ? "bg-gradient-to-r from-indigo-600 to-violet-600 text-white shadow-sm"
+                              : "bg-white text-blue-600 shadow-sm"
+                            : darkMode
+                            ? "text-slate-300 hover:text-white"
                             : "text-slate-600 hover:text-slate-900"
-                          }`}
+                        }`}
                       >
                         {tab}
                       </button>
@@ -686,23 +1231,37 @@ export default function ProfilePage() {
                 </div>
 
                 {/* PERFORMANCE HIGHLIGHT CARDS */}
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
 
                   {/* 1. Maximum Score Card */}
-                  <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-amber-50/80 via-white to-amber-50/40 p-5 shadow-sm">
+                  <div
+                    className={`rounded-2xl border p-5 shadow-sm ${
+                      darkMode
+                        ? "border-amber-500/30 bg-[#0d142c]"
+                        : "border-amber-200/80 bg-gradient-to-br from-amber-50/80 via-white to-amber-50/40"
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          darkMode ? "text-amber-300" : "text-amber-700"
+                        }`}
+                      >
                         Max Score Achieved
                       </span>
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-600 font-bold">
+                      <span
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl font-bold ${
+                          darkMode ? "bg-amber-500/20 text-amber-300" : "bg-amber-100 text-amber-600"
+                        }`}
+                      >
                         🏆
                       </span>
                     </div>
-                    <p className="mt-3 text-2xl font-black text-slate-900">
+                    <p className={`mt-3 text-2xl font-black ${darkMode ? "text-white" : "text-slate-900"}`}>
                       {cardMaxScore}{" "}
                       <span className="text-xs font-semibold text-slate-400">/ {cardMaxMarks}</span>
                     </p>
-                    <p className="mt-1 text-xs text-amber-700 font-medium">
+                    <p className={`mt-1 text-xs font-medium ${darkMode ? "text-amber-300/90" : "text-amber-700"}`}>
                       {selectedFilterExam === "All"
                         ? (cardMaxScore > 0 ? "Highest score till now across attempts" : "No test records yet")
                         : (filteredAttempts.length > 0 ? `Highest score in ${selectedFilterExam}` : `No ${selectedFilterExam} records yet`)}
@@ -710,55 +1269,97 @@ export default function ProfilePage() {
                   </div>
 
                   {/* 2. Total Tests Attended */}
-                  <div className="rounded-2xl border border-blue-200/80 bg-gradient-to-br from-blue-50/80 via-white to-blue-50/40 p-5 shadow-sm">
+                  <div
+                    className={`rounded-2xl border p-5 shadow-sm ${
+                      darkMode
+                        ? "border-blue-500/30 bg-[#0d142c]"
+                        : "border-blue-200/80 bg-gradient-to-br from-blue-50/80 via-white to-blue-50/40"
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-blue-700">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          darkMode ? "text-blue-300" : "text-blue-700"
+                        }`}
+                      >
                         Tests Attended
                       </span>
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-blue-100 text-blue-600 font-bold">
+                      <span
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl font-bold ${
+                          darkMode ? "bg-blue-500/20 text-blue-300" : "bg-blue-100 text-blue-600"
+                        }`}
+                      >
                         📝
                       </span>
                     </div>
-                    <p className="mt-3 text-2xl font-black text-slate-900">
+                    <p className={`mt-3 text-2xl font-black ${darkMode ? "text-white" : "text-slate-900"}`}>
                       {cardTotalTests}
                     </p>
-                    <p className="mt-1 text-xs text-blue-700 font-medium">
+                    <p className={`mt-1 text-xs font-medium ${darkMode ? "text-blue-300/90" : "text-blue-700"}`}>
                       {selectedFilterExam === "All" ? "Completed test attempts" : `Completed ${selectedFilterExam} attempts`}
                     </p>
                   </div>
 
                   {/* 3. Average Accuracy */}
-                  <div className="rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/80 via-white to-emerald-50/40 p-5 shadow-sm">
+                  <div
+                    className={`rounded-2xl border p-5 shadow-sm ${
+                      darkMode
+                        ? "border-emerald-500/30 bg-[#0d142c]"
+                        : "border-emerald-200/80 bg-gradient-to-br from-emerald-50/80 via-white to-emerald-50/40"
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          darkMode ? "text-emerald-300" : "text-emerald-700"
+                        }`}
+                      >
                         Average Accuracy
                       </span>
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-100 text-emerald-600 font-bold">
+                      <span
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl font-bold ${
+                          darkMode ? "bg-emerald-500/20 text-emerald-300" : "bg-emerald-100 text-emerald-600"
+                        }`}
+                      >
                         🎯
                       </span>
                     </div>
-                    <p className="mt-3 text-2xl font-black text-slate-900">
+                    <p className={`mt-3 text-2xl font-black ${darkMode ? "text-white" : "text-slate-900"}`}>
                       {cardAverageAccuracy}%
                     </p>
-                    <p className="mt-1 text-xs text-emerald-700 font-medium">
+                    <p className={`mt-1 text-xs font-medium ${darkMode ? "text-emerald-300/90" : "text-emerald-700"}`}>
                       {selectedFilterExam === "All" ? "Overall average score rate" : `${selectedFilterExam} average score rate`}
                     </p>
                   </div>
 
                   {/* 4. Exam Breakdown Record */}
-                  <div className="rounded-2xl border border-purple-200/80 bg-gradient-to-br from-purple-50/80 via-white to-purple-50/40 p-5 shadow-sm">
+                  <div
+                    className={`rounded-2xl border p-5 shadow-sm ${
+                      darkMode
+                        ? "border-purple-500/30 bg-[#0d142c]"
+                        : "border-purple-200/80 bg-gradient-to-br from-purple-50/80 via-white to-purple-50/40"
+                    }`}
+                  >
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700">
+                      <span
+                        className={`text-[11px] font-bold uppercase tracking-wider ${
+                          darkMode ? "text-purple-300" : "text-purple-700"
+                        }`}
+                      >
                         {selectedFilterExam === "All" ? "Target Exam Peak" : `${selectedFilterExam} Peak`}
                       </span>
-                      <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-purple-100 text-purple-600 font-bold">
+                      <span
+                        className={`flex h-8 w-8 items-center justify-center rounded-xl font-bold ${
+                          darkMode ? "bg-purple-500/20 text-purple-300" : "bg-purple-100 text-purple-600"
+                        }`}
+                      >
                         ⚡
                       </span>
                     </div>
-                    <p className="mt-3 text-lg font-bold text-slate-900 truncate">
-                      {selectedFilterExam === "All" ? (profile?.targetExam || "JEE Mains") : selectedFilterExam}
+                    <p className={`mt-3 text-lg font-bold truncate ${darkMode ? "text-white" : "text-slate-900"}`}>
+                      {selectedFilterExam === "All" ? (profile?.targetExam || "Not set") : selectedFilterExam}
                     </p>
-                    <p className="mt-1 text-xs text-purple-700 font-medium">
+                    <p className={`mt-1 text-xs font-medium ${darkMode ? "text-purple-300/90" : "text-purple-700"}`}>
                       Peak: {getExamPeakScore(selectedFilterExam === "All" ? (profile?.targetExam || "JEE Mains") : selectedFilterExam)} pts
                     </p>
                   </div>
@@ -1118,14 +1719,28 @@ export default function ProfilePage() {
                   )}
 
                   {/* DETAILED TEST ATTEMPTS HISTORY TABLE */}
-                  <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-sm">
-                    <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between">
-                      <h4 className="font-bold text-slate-900 text-sm">
+                  <div
+                    className={`rounded-2xl border overflow-hidden shadow-sm ${
+                      darkMode
+                        ? "border-slate-800 bg-[#0d142c]"
+                        : "border-slate-200 bg-white"
+                    }`}
+                  >
+                    <div
+                      className={`px-6 py-4 border-b flex items-center justify-between ${
+                        darkMode ? "border-slate-800" : "border-slate-100"
+                      }`}
+                    >
+                      <h4
+                        className={`font-bold text-sm ${
+                          darkMode ? "text-white" : "text-slate-900"
+                        }`}
+                      >
                         Test Attendance History ({performance?.pagination?.total ?? filteredAttempts.length})
                       </h4>
                       <button
-                        onClick={() => router.push("/pages/dashboard/jee-mains")}
-                        className="text-xs font-bold text-blue-600 hover:text-blue-700 transition"
+                        onClick={() => router.push("/pages/dashboard")}
+                        className="text-xs font-bold text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
                       >
                         + Attend New Test
                       </button>
@@ -1134,7 +1749,13 @@ export default function ProfilePage() {
                     {filteredAttempts.length > 0 ? (
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-xs">
-                          <thead className="bg-slate-50 text-slate-500 font-semibold uppercase tracking-wider border-b border-slate-100">
+                          <thead
+                            className={`font-semibold uppercase tracking-wider border-b ${
+                              darkMode
+                                ? "bg-[#111833] text-slate-400 border-slate-800"
+                                : "bg-slate-50 text-slate-500 border-slate-100"
+                            }`}
+                          >
                             <tr>
                               <th className="px-6 py-3">Test Name / Shift</th>
                               <th className="px-6 py-3">Exam Type</th>
@@ -1144,45 +1765,83 @@ export default function ProfilePage() {
                               <th className="px-6 py-3 text-right">Action</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-100 text-slate-700">
+                          <tbody
+                            className={`divide-y ${
+                              darkMode
+                                ? "divide-slate-800 text-slate-300"
+                                : "divide-slate-100 text-slate-700"
+                            }`}
+                          >
                             {filteredAttempts.map((item) => (
-                              <tr key={item.id} className="hover:bg-slate-50/80 transition">
-                                <td className="px-6 py-4 font-bold text-slate-900">
+                              <tr
+                                key={item.id}
+                                className={`transition ${
+                                  darkMode ? "hover:bg-[#151e3e]" : "hover:bg-slate-50/80"
+                                }`}
+                              >
+                                <td
+                                  className={`px-6 py-4 font-bold ${
+                                    darkMode ? "text-white" : "text-slate-900"
+                                  }`}
+                                >
                                   {item.shiftName}
                                 </td>
                                 <td className="px-6 py-4">
-                                  <span className="rounded-lg bg-blue-50 px-2.5 py-1 text-[11px] font-bold text-blue-600">
+                                  <span
+                                    className={`rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                                      darkMode
+                                        ? "bg-indigo-500/20 text-indigo-300"
+                                        : "bg-blue-50 text-blue-600"
+                                    }`}
+                                  >
                                     {item.examName}
                                   </span>
                                 </td>
-                                <td className="px-6 py-4 text-slate-500">
+                                <td className="px-6 py-4 text-slate-400">
                                   {new Date(item.submittedAt).toLocaleDateString("en-IN", {
                                     day: "numeric",
                                     month: "short",
                                     year: "numeric",
                                   })}
                                 </td>
-                                <td className="px-6 py-4 font-extrabold text-slate-900">
+                                <td
+                                  className={`px-6 py-4 font-extrabold ${
+                                    darkMode ? "text-white" : "text-slate-900"
+                                  }`}
+                                >
                                   {item.score} <span className="text-slate-400 font-normal">/ {item.maxMarks}</span>
                                 </td>
                                 <td className="px-6 py-4">
                                   <span
-                                    className={`rounded-full px-3 py-1 text-[11px] font-bold ${item.percentage >= 70
-                                        ? "bg-emerald-50 text-emerald-600"
+                                    className={`rounded-full px-3 py-1 text-[11px] font-bold ${
+                                      item.percentage >= 70
+                                        ? darkMode
+                                          ? "bg-emerald-500/20 text-emerald-300"
+                                          : "bg-emerald-50 text-emerald-600"
                                         : item.percentage >= 40
-                                          ? "bg-amber-50 text-amber-600"
-                                          : "bg-rose-50 text-rose-600"
-                                      }`}
+                                        ? darkMode
+                                          ? "bg-amber-500/20 text-amber-300"
+                                          : "bg-amber-50 text-amber-600"
+                                        : darkMode
+                                        ? "bg-rose-500/20 text-rose-300"
+                                        : "bg-rose-50 text-rose-600"
+                                    }`}
                                   >
                                     {item.percentage}%
                                   </span>
                                 </td>
                                 <td className="px-6 py-4 text-right">
                                   <button
-                                    onClick={() => router.push("/pages/dashboard/jee-mains")}
-                                    className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 transition"
+                                    onClick={() =>
+                                      router.push(
+                                        `/pages/dashboard/jee-mains/result?attemptId=${encodeURIComponent(
+                                          item.id
+                                        )}`
+                                      )
+                                    }
+                                    className="text-xs font-semibold text-indigo-400 hover:text-indigo-300 transition cursor-pointer"
                                   >
-                                    Re-attempt &rarr;
+                                    View Result &rarr;
                                   </button>
                                 </td>
                               </tr>
@@ -1207,25 +1866,39 @@ export default function ProfilePage() {
                 </div>
 
                 {/* Security / information banner */}
-                <div className="relative mt-7 overflow-hidden rounded-2xl border border-blue-100 bg-gradient-to-r from-blue-50 to-indigo-50 p-5 sm:p-6">
+                <div
+                  className={`relative mt-7 overflow-hidden rounded-2xl border p-5 sm:p-6 ${
+                    darkMode
+                      ? "border-indigo-500/30 bg-gradient-to-r from-[#0d142c] to-indigo-950/60"
+                      : "border-blue-100 bg-gradient-to-r from-blue-50 to-indigo-50"
+                  }`}
+                >
                   <div className="relative z-10 flex items-start gap-4">
-                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-sm">
                       <ShieldIcon />
                     </div>
 
                     <div>
-                      <h3 className="font-semibold text-slate-900">
+                      <h3 className={`font-semibold ${darkMode ? "text-white" : "text-slate-900"}`}>
                         Your information is secure
                       </h3>
 
-                      <p className="mt-1 text-sm leading-6 text-slate-500">
+                      <p className={`mt-1 text-sm leading-6 ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
                         Your profile and performance analytics are encrypted and personalized for your learning journey.
                       </p>
                     </div>
                   </div>
 
-                  <div className="absolute -right-8 -top-8 h-28 w-28 rounded-full bg-blue-100/60" />
-                  <div className="absolute -bottom-12 right-16 h-24 w-24 rounded-full bg-indigo-100/60" />
+                  <div
+                    className={`absolute -right-8 -top-8 h-28 w-28 rounded-full ${
+                      darkMode ? "bg-indigo-500/10" : "bg-blue-100/60"
+                    }`}
+                  />
+                  <div
+                    className={`absolute -bottom-12 right-16 h-24 w-24 rounded-full ${
+                      darkMode ? "bg-violet-500/10" : "bg-indigo-100/60"
+                    }`}
+                  />
                 </div>
               </div>
             </>
@@ -1241,12 +1914,14 @@ export default function ProfilePage() {
 ================================================================ */
 
 function ProfileCard({
+  darkMode,
   icon,
   iconBg,
   iconColor,
   label,
   value,
 }: {
+  darkMode: boolean;
   icon: React.ReactNode;
   iconBg: string;
   iconColor: string;
@@ -1254,7 +1929,13 @@ function ProfileCard({
   value: string;
 }) {
   return (
-    <article className="group rounded-2xl border border-slate-100 bg-white p-5 shadow-[0_5px_20px_rgba(15,23,42,0.04)] transition duration-200 hover:-translate-y-0.5 hover:border-slate-200 hover:shadow-[0_10px_28px_rgba(15,23,42,0.07)]">
+    <article
+      className={`group rounded-2xl border p-5 transition duration-200 hover:-translate-y-0.5 ${
+        darkMode
+          ? "border-slate-800 bg-[#0d142c] hover:border-indigo-500/40"
+          : "border-slate-100 bg-white shadow-[0_5px_20px_rgba(15,23,42,0.04)] hover:border-slate-200 hover:shadow-[0_10px_28px_rgba(15,23,42,0.07)]"
+      }`}
+    >
       <div className="flex items-center gap-4">
         <div
           className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl ${iconBg} ${iconColor}`}
@@ -1263,8 +1944,10 @@ function ProfileCard({
         </div>
 
         <div className="min-w-0">
-          <p className="text-sm font-medium text-slate-500">{label}</p>
-          <p className="mt-1 truncate text-lg font-bold text-slate-900">
+          <p className={`text-sm font-medium ${darkMode ? "text-slate-400" : "text-slate-500"}`}>
+            {label}
+          </p>
+          <p className={`mt-1 truncate text-lg font-bold ${darkMode ? "text-white" : "text-slate-900"}`}>
             {value}
           </p>
         </div>

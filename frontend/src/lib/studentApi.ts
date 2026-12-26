@@ -1,4 +1,9 @@
 import { apiRequest, type PaginationMeta } from "./apiClient";
+import type {
+  PreferredLanguage,
+  PreparationLevel,
+  TargetExamSummary,
+} from "./profileApi";
 
 export interface ActiveAttemptSummary {
   attemptId: string;
@@ -18,6 +23,13 @@ export interface StudentDashboardOverviewResponse {
     daysRemaining: number | null;
     activeAttempt: ActiveAttemptSummary | null;
     targetExamSlug: string | null;
+    targetExamSlugs?: string[];
+    targetExams?: TargetExamSummary[];
+    preparationLevel?: PreparationLevel | null;
+    dailyStudyMinutes?: number | null;
+    preferredLanguage?: PreferredLanguage;
+    onboardingCompleted?: boolean;
+    onboardingStep?: number;
   };
   overview: {
     totalTestsAttempted: number;
@@ -71,6 +83,7 @@ export interface SavedQuestionItem {
   correctOption: string | null;
   explanation: string | null;
   answerLockedDuringActiveAttempt: boolean;
+  note?: string | null;
   inRevision: boolean;
   nextReviewDate: string | null;
   savedAt: string;
@@ -81,6 +94,7 @@ export interface WeakQuestionItem {
   shiftId: string;
   shiftName: string;
   examName: string;
+  examSlug?: string | null;
   subject: string;
   chapter: string;
   difficulty: string;
@@ -111,9 +125,23 @@ export interface WeakSubjectGroup {
   }>;
 }
 
+export interface RevisionSubjectBreakdown {
+  subject: string;
+  dueCount: number;
+  upcomingCount: number;
+  totalCount: number;
+  chapters: Array<{
+    chapter: string;
+    dueCount: number;
+    upcomingCount: number;
+    totalCount: number;
+  }>;
+}
+
 export interface RevisionQueueItem {
   revisionId: string;
   questionId: string;
+  shiftId?: string | null;
   source: string;
   intervalDays: number;
   reviewCount: number;
@@ -121,6 +149,7 @@ export interface RevisionQueueItem {
   nextReviewDate: string;
   isDueToday: boolean;
   examName: string;
+  examSlug?: string | null;
   shiftName: string;
   subject: string;
   chapter: string;
@@ -147,6 +176,7 @@ export function fetchSavedQuestions(params?: {
   exam?: string;
   subject?: string;
   chapter?: string;
+  difficulty?: string;
   search?: string;
   page?: number;
   limit?: number;
@@ -155,6 +185,7 @@ export function fetchSavedQuestions(params?: {
   if (params?.exam) qs.set("exam", params.exam);
   if (params?.subject) qs.set("subject", params.subject);
   if (params?.chapter) qs.set("chapter", params.chapter);
+  if (params?.difficulty) qs.set("difficulty", params.difficulty);
   if (params?.search) qs.set("search", params.search);
   if (params?.page) qs.set("page", String(params.page));
   if (params?.limit) qs.set("limit", String(params.limit));
@@ -162,10 +193,12 @@ export function fetchSavedQuestions(params?: {
   return apiRequest<{
     savedQuestions: SavedQuestionItem[];
     savedQuestionIds: string[];
+    totalSavedCount?: number;
     filters: {
       exams: string[];
       subjects: string[];
       chapters: string[];
+      difficulties?: string[];
     };
     pagination?: PaginationMeta;
   }>(`/api/student/saved-questions${suffix}`, { auth: true });
@@ -193,13 +226,17 @@ export function unbookmarkQuestion(questionId: string) {
 }
 
 export function fetchWeakQuestions(
-  subjectOrParams?: string | { subject?: string; page?: number; limit?: number }
+  subjectOrParams?:
+    | string
+    | { exam?: string; subject?: string; chapter?: string; page?: number; limit?: number }
 ) {
   const qs = new URLSearchParams();
   if (typeof subjectOrParams === "string") {
     if (subjectOrParams.trim()) qs.set("subject", subjectOrParams.trim());
   } else if (subjectOrParams) {
+    if (subjectOrParams.exam?.trim()) qs.set("exam", subjectOrParams.exam.trim());
     if (subjectOrParams.subject?.trim()) qs.set("subject", subjectOrParams.subject.trim());
+    if (subjectOrParams.chapter?.trim()) qs.set("chapter", subjectOrParams.chapter.trim());
     if (subjectOrParams.page) qs.set("page", String(subjectOrParams.page));
     if (subjectOrParams.limit) qs.set("limit", String(subjectOrParams.limit));
   }
@@ -207,7 +244,13 @@ export function fetchWeakQuestions(
   return apiRequest<{
     weakQuestions: WeakQuestionItem[];
     totalWeakQuestions: number;
+    filteredWeakQuestions?: number;
     groupedBySubject: WeakSubjectGroup[];
+    filters?: {
+      exams: string[];
+      subjects: string[];
+      chapters: string[];
+    };
     pagination?: PaginationMeta;
   }>(`/api/student/weak-questions${suffix}`, { auth: true });
 }
@@ -220,6 +263,8 @@ export function fetchRevisionQueue() {
     upcomingCount: number;
     reviewedTodayCount: number;
     totalCount: number;
+    breakdownBySubject?: RevisionSubjectBreakdown[];
+    intervalScheduleDays?: number[];
   }>("/api/student/revision", { auth: true });
 }
 
@@ -267,6 +312,8 @@ export type ClassificationStatus =
   | "WEAK"
   | "INSUFFICIENT_DATA";
 
+export type TrendDirection = "IMPROVING" | "DECLINING" | "STABLE";
+
 export interface AnalysisTrendPoint {
   attemptId: string;
   date: string;
@@ -278,8 +325,11 @@ export interface AnalysisTrendPoint {
   maxMarks: number;
   scorePercentage: number;
   accuracyPercentage: number;
+  hasMeasuredAccuracy?: boolean;
+  attemptedCount?: number;
   timeTakenSeconds: number;
   avgSecondsPerQuestion: number;
+  benchmarkSecondsPerQuestion?: number | null;
 }
 
 export interface SubjectAnalysisRow {
@@ -290,12 +340,17 @@ export interface SubjectAnalysisRow {
   incorrectCount: number;
   unattemptedCount: number;
   accuracyPercentage: number;
+  hasMeasuredAccuracy?: boolean;
   avgTimePerQuestionSeconds: number;
   averageMarks: number;
   classification: ClassificationStatus;
+  trendDelta?: number | null;
+  trendDirection?: TrendDirection | null;
+  recentAccuracyPercentage?: number | null;
   practiceExamSlug: string | null;
   practiceShiftId: string | null;
   practiceShiftName: string | null;
+  practiceTestType?: string | null;
 }
 
 export interface ChapterAnalysisRow {
@@ -305,11 +360,16 @@ export interface ChapterAnalysisRow {
   correctCount: number;
   incorrectCount: number;
   accuracyPercentage: number;
+  hasMeasuredAccuracy?: boolean;
   avgTimePerQuestionSeconds: number;
   classification: ClassificationStatus;
+  trendDelta?: number | null;
+  trendDirection?: TrendDirection | null;
+  recentAccuracyPercentage?: number | null;
   practiceExamSlug: string | null;
   practiceShiftId: string | null;
   practiceShiftName: string | null;
+  practiceTestType?: string | null;
 }
 
 export interface TestHistoryRow {
@@ -322,7 +382,10 @@ export interface TestHistoryRow {
   submittedAt: string;
   score: number;
   maxMarks: number;
+  scorePercentage?: number;
   accuracyPercentage: number;
+  hasMeasuredAccuracy?: boolean;
+  attemptedCount?: number;
   timeTakenSeconds: number;
   correctCount: number;
   incorrectCount: number;
@@ -339,20 +402,25 @@ export interface AnalysisRecommendation {
 }
 
 export interface StudentAnalysisResponse {
+  isFiltered?: boolean;
   thresholds: {
     minSampleForClassification: number;
     strongAccuracyMin: number;
     weakAccuracyMaxExclusive: number;
-    highTimePerQuestionSeconds: number;
+    highTimePerQuestionSeconds: number | null;
   };
   summary: {
     totalTestsAttempted: number;
     averageScore: number;
+    averageScorePercentage?: number;
     overallAccuracy: number;
+    hasMeasuredAccuracy?: boolean;
+    totalQuestionsAttempted?: number;
     highestScore: {
       attemptId: string;
       score: number;
       maxMarks: number;
+      scorePercentage?: number;
       shiftName: string;
       examName: string;
     } | null;
@@ -360,6 +428,7 @@ export interface StudentAnalysisResponse {
       attemptId: string;
       score: number;
       maxMarks: number;
+      scorePercentage?: number;
       shiftName: string;
       examName: string;
       submittedAt: string;
@@ -370,6 +439,19 @@ export interface StudentAnalysisResponse {
     totalQuestionsSeen: number;
     totalTimeSpentSeconds: number;
     averageTimePerQuestionSeconds: number;
+    currentStreak?: number | null;
+    longestStreak?: number | null;
+    savedQuestionsCount?: number;
+    dueRevisionCount?: number;
+    weakSubjectsCount?: number;
+    weakChaptersCount?: number;
+  };
+  lifetimeSummary?: {
+    totalSubmittedTests: number;
+    currentStreak: number | null;
+    longestStreak: number | null;
+    savedQuestionsCount: number;
+    dueRevisionCount: number;
   };
   trends: AnalysisTrendPoint[];
   subjectAnalysis: SubjectAnalysisRow[];
@@ -379,6 +461,7 @@ export interface StudentAnalysisResponse {
   recommendations: AnalysisRecommendation[];
   filterOptions: {
     targetExamName: string;
+    targetExamSlug?: string | null;
     availableExams: Array<{ id: string; name: string; slug: string | null }>;
     testTypes: string[];
   };

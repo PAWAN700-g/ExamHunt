@@ -105,6 +105,16 @@ async function protect(req, res, next) {
   }
 }
 
+function optionalProtect(req, res, next) {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !String(authHeader).trim()) {
+    req.user = null;
+    req.userId = null;
+    return next();
+  }
+  return protect(req, res, next);
+}
+
 function isAdminRole(role) {
   return role === "ADMIN" || role === "SUPER_ADMIN";
 }
@@ -154,6 +164,7 @@ async function requireSuperAdmin(req, res, next) {
 
 module.exports = protect;
 module.exports.protect = protect;
+module.exports.optionalProtect = optionalProtect;
 module.exports.isAdminRole = isAdminRole;
 module.exports.requireRole = requireRole;
 module.exports.requireSuperAdmin = requireSuperAdmin;

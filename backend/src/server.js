@@ -65,13 +65,35 @@ const studentRoutes = require("./routes/studentRoutes");
 const prisma = require("./lib/prisma");
 const { ensureExamCatalog } = require("./config/examCatalogSeed");
 
-app.use("/api/auth", authRoutes);
-app.use("/api/exams", examRoutes);
-app.use("/api/test", testRoutes);
-app.use("/api/profile", profileRoutes);
-app.use("/api/contact", contactRoutes);
-app.use("/api/admin", adminRoutes);
-app.use("/api/student", studentRoutes);
+function noStorePrivateHeaders(req, res, next) {
+  res.setHeader(
+    "Cache-Control",
+    "private, no-store, no-cache, must-revalidate"
+  );
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Vary", "Authorization");
+  next();
+}
+
+function varyByAuthorizationHeader(req, res, next) {
+  res.setHeader("Vary", "Authorization");
+  if (req.headers.authorization) {
+    res.setHeader(
+      "Cache-Control",
+      "private, no-store, no-cache, must-revalidate"
+    );
+    res.setHeader("Pragma", "no-cache");
+  }
+  next();
+}
+
+app.use("/api/auth", noStorePrivateHeaders, authRoutes);
+app.use("/api/exams", varyByAuthorizationHeader, examRoutes);
+app.use("/api/test", noStorePrivateHeaders, testRoutes);
+app.use("/api/profile", noStorePrivateHeaders, profileRoutes);
+app.use("/api/contact", noStorePrivateHeaders, contactRoutes);
+app.use("/api/admin", noStorePrivateHeaders, adminRoutes);
+app.use("/api/student", noStorePrivateHeaders, studentRoutes);
 
 // Health check route (verifies PostgreSQL connectivity without exposing connection details)
 app.get("/health", async (req, res) => {

@@ -4,6 +4,12 @@ const prisma = require("../lib/prisma");
 const redisClient = require("../config/redis");
 const { getJwtSecret } = require("../middleware/authMiddleware");
 const {
+  loadActiveCatalogIndex,
+  findCatalogExam,
+  hydrateProfileTargets,
+  isAdminRole,
+} = require("../lib/examPreferences");
+const {
   EmailNotConfiguredError,
   EmailDeliveryError,
   isEmailServiceConfigured,
@@ -45,6 +51,26 @@ function signAuthToken(user, tokenIssuedMs = Date.now()) {
   );
 }
 
+function formatAuthUser(user, catalogIndex, { includeCreatedAt = false } = {}) {
+  const targets = hydrateProfileTargets(user.profiles, catalogIndex);
+  const admin = isAdminRole(user.role);
+  const payload = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    fullName: user.profiles?.fullName || "Student",
+    targetExam: targets.targetExam,
+    targetExamSlug: targets.targetExamSlug,
+    targetExamSlugs: targets.targetExamSlugs,
+    onboardingCompleted: admin ? true : Boolean(user.profiles?.onboardingCompleted),
+    onboardingStep: admin ? 5 : (user.profiles?.onboardingStep ?? 1),
+  };
+  if (includeCreatedAt) {
+    payload.createdAt = user.createdAt;
+  }
+  return payload;
+}
+
 // 1. Register new student account
 exports.register = async (req, res) => {
   try {
@@ -84,7 +110,20 @@ exports.register = async (req, res) => {
         .status(400)
         .json({ error: "Target exam must not exceed 60 characters." });
     }
-    const targetExam = rawTargetExam || "JEE Mains";
+
+    const catalogIndex = await loadActiveCatalogIndex();
+    let targetExam = "";
+    let targetExamSlugs = [];
+    if (rawTargetExam) {
+      const matchedExam = findCatalogExam(catalogIndex, rawTargetExam);
+      if (!matchedExam || !matchedExam.slug) {
+        return res
+          .status(400)
+          .json({ error: `Invalid or inactive target examination: ${rawTargetExam}` });
+      }
+      targetExam = matchedExam.displayName;
+      targetExamSlugs = [matchedExam.slug];
+    }
 
     const existingUser = await prisma.user.findUnique({
       where: { email: rawEmail },
@@ -113,6 +152,10 @@ exports.register = async (req, res) => {
           userId: user.id,
           fullName,
           targetExam,
+          targetExamSlugs,
+          preferredLanguage: "English",
+          onboardingCompleted: false,
+          onboardingStep: 1,
           currentStreak: 1,
           longestStreak: 1,
           lastActiveDate: new Date(),
@@ -120,7 +163,7 @@ exports.register = async (req, res) => {
         },
       });
 
-      return { ...user, profile };
+      return { ...user, profiles: profile };
     });
 
     const token = signAuthToken(createdUser);
@@ -128,13 +171,7 @@ exports.register = async (req, res) => {
     return res.status(201).json({
       message: "Welcome to ExamHunt! Account created successfully.",
       token,
-      user: {
-        id: createdUser.id,
-        email: createdUser.email,
-        role: createdUser.role,
-        fullName: createdUser.profile.fullName,
-        targetExam: createdUser.profile.targetExam,
-      },
+      user: formatAuthUser(createdUser, catalogIndex),
     });
   } catch (error) {
     console.error("Registration Error:", error);
@@ -202,17 +239,12 @@ exports.login = async (req, res) => {
     }
 
     const token = signAuthToken(user, credentialCheckStartedMs);
+    const catalogIndex = await loadActiveCatalogIndex();
 
     return res.status(200).json({
       message: "Login successful!",
       token,
-      user: {
-        id: user.id,
-        email: user.email,
-        role: user.role,
-        fullName: user.profiles?.fullName || "Student",
-        targetExam: user.profiles?.targetExam || "JEE Mains",
-      },
+      user: formatAuthUser(user, catalogIndex),
     });
   } catch (error) {
     if (error && (error.name === "RedisUnavailableError" || error.status === 503)) {
@@ -271,15 +303,10 @@ exports.me = async (req, res) => {
       return res.status(404).json({ error: "User not found." });
     }
 
+    const catalogIndex = await loadActiveCatalogIndex();
+
     return res.status(200).json({
-      user: {
-        id: user.id,
-        email: user.email,
-        role: user.role,
-        createdAt: user.createdAt,
-        fullName: user.profiles?.fullName || "Student",
-        targetExam: user.profiles?.targetExam || "JEE Mains",
-      },
+      user: formatAuthUser(user, catalogIndex, { includeCreatedAt: true }),
     });
   } catch (error) {
     console.error("Me Endpoint Error:", error);

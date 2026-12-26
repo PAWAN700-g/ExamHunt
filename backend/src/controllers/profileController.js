@@ -1,6 +1,18 @@
 const prisma = require("../lib/prisma");
 const { validateSafeUrl } = require("../lib/securityValidation");
 const { parsePaginationParams, buildPaginationMeta } = require("../lib/pagination");
+const {
+  MAX_TARGET_EXAMS,
+  loadActiveCatalogIndex,
+  findCatalogExam,
+  resolveTargetExamSelections,
+  validatePreparationLevel,
+  validateDailyStudyMinutes,
+  validatePreferredLanguage,
+  validateOnboardingStep,
+  hydrateProfileTargets,
+  isAdminRole,
+} = require("../lib/examPreferences");
 
 const PROFILE_LIMITS = {
   fullNameMin: 2,
@@ -54,25 +66,56 @@ function computeDaysRemaining(targetExamDate) {
   return Math.round((targetUtc - todayUtc) / (1000 * 60 * 60 * 24));
 }
 
-function formatProfile(user, streakData = null) {
+function formatProfile(user, streakData = null, catalogIndex = null) {
   const profile = user.profiles;
+  const admin = isAdminRole(user.role);
+  const targets = catalogIndex
+    ? hydrateProfileTargets(profile, catalogIndex)
+    : {
+        targetExam: profile?.targetExam ?? "",
+        targetExamSlug: Array.isArray(profile?.targetExamSlugs)
+          ? profile.targetExamSlugs[0] || null
+          : null,
+        targetExamSlugs: Array.isArray(profile?.targetExamSlugs)
+          ? profile.targetExamSlugs
+          : [],
+        targetExams: [],
+      };
   const targetExamDateIso = profile?.targetExamDate
     ? new Date(profile.targetExamDate).toISOString().split("T")[0]
     : null;
+  const onboardingCompletedAtIso = profile?.onboardingCompletedAt
+    ? new Date(profile.onboardingCompletedAt).toISOString()
+    : null;
+
   return {
     id: user.id,
     email: user.email,
+    role: user.role,
     fullName: profile?.fullName ?? "",
-    targetExam: profile?.targetExam ?? "JEE Mains",
+    targetExam: targets.targetExam,
+    targetExamSlug: targets.targetExamSlug,
+    targetExamSlugs: targets.targetExamSlugs,
+    targetExams: targets.targetExams,
     targetExamDate: targetExamDateIso,
     daysRemaining: computeDaysRemaining(profile?.targetExamDate),
+    preparationLevel: profile?.preparationLevel ?? null,
+    dailyStudyMinutes: profile?.dailyStudyMinutes ?? null,
+    preferredLanguage: profile?.preferredLanguage ?? "English",
+    onboardingCompleted: admin ? true : Boolean(profile?.onboardingCompleted),
+    onboardingStep: admin ? 5 : (profile?.onboardingStep ?? 1),
+    onboardingCompletedAt: onboardingCompletedAtIso,
     age: profile?.age ?? null,
     school: profile?.school ?? "",
     avatarUrl: profile?.avatarUrl ?? null,
     currentStreak: streakData?.currentStreak ?? profile?.currentStreak ?? 1,
     longestStreak: streakData?.longestStreak ?? profile?.longestStreak ?? 1,
-    lastActiveDate: streakData?.lastActiveDate ?? (profile?.lastActiveDate ? new Date(profile.lastActiveDate).toISOString() : null),
-    streakHistory: streakData?.streakHistory ?? (Array.isArray(profile?.streakHistory) ? profile.streakHistory : []),
+    lastActiveDate:
+      streakData?.lastActiveDate ??
+      (profile?.lastActiveDate ? new Date(profile.lastActiveDate).toISOString() : null),
+    streakHistory:
+      streakData?.streakHistory ??
+      (Array.isArray(profile?.streakHistory) ? profile.streakHistory : []),
   };
 }
 
@@ -255,13 +298,35 @@ exports.syncProfile = async (req, res) => {
         ? fullNameCheck.value
         : rawFallbackName.slice(0, PROFILE_LIMITS.fullNameMax);
 
+    const catalogIndex = await loadActiveCatalogIndex();
+    let validatedTargetExam = undefined;
+    let validatedTargetSlugs = undefined;
+    if (!targetExamCheck.omitted) {
+      const matchedExam = findCatalogExam(catalogIndex, targetExamCheck.value);
+      if (!matchedExam || !matchedExam.slug) {
+        return res
+          .status(400)
+          .json({ error: `Invalid or inactive target examination: ${targetExamCheck.value}` });
+      }
+      validatedTargetExam = matchedExam.displayName;
+      const existingSlugs = Array.isArray(user.profiles?.targetExamSlugs)
+        ? user.profiles.targetExamSlugs
+        : [];
+      validatedTargetSlugs = [
+        matchedExam.slug,
+        ...existingSlugs.filter((s) => s !== matchedExam.slug),
+      ].slice(0, MAX_TARGET_EXAMS);
+    }
+
     if (user.profiles) {
       await prisma.profile.update({
         where: { userId: user.id },
         data: {
           fullName,
           ...(!schoolCheck.omitted ? { school: schoolCheck.value } : {}),
-          ...(!targetExamCheck.omitted ? { targetExam: targetExamCheck.value } : {}),
+          ...(validatedTargetExam !== undefined
+            ? { targetExam: validatedTargetExam, targetExamSlugs: validatedTargetSlugs }
+            : {}),
           ...(!avatarCheck.omitted && avatarCheck.value ? { avatarUrl: avatarCheck.value } : {}),
         },
       });
@@ -271,7 +336,11 @@ exports.syncProfile = async (req, res) => {
           userId: user.id,
           fullName,
           school: !schoolCheck.omitted ? schoolCheck.value : null,
-          targetExam: !targetExamCheck.omitted ? targetExamCheck.value : "JEE Mains",
+          targetExam: validatedTargetExam ?? "",
+          targetExamSlugs: validatedTargetSlugs ?? [],
+          preferredLanguage: "English",
+          onboardingCompleted: isAdminRole(user.role),
+          onboardingStep: isAdminRole(user.role) ? 5 : 1,
           avatarUrl: !avatarCheck.omitted ? avatarCheck.value : null,
           currentStreak: 1,
           longestStreak: 1,
@@ -290,7 +359,7 @@ exports.syncProfile = async (req, res) => {
 
     return res.json({
       message: "Profile synced successfully.",
-      profile: formatProfile(updatedUser, streakData),
+      profile: formatProfile(updatedUser, streakData, catalogIndex),
     });
   } catch (error) {
     console.error("Sync Error:", error);
@@ -300,10 +369,13 @@ exports.syncProfile = async (req, res) => {
 
 exports.getProfile = async (req, res) => {
   try {
-    const user = await prisma.user.findUnique({
-      where: { id: req.user.userId },
-      include: { profiles: true },
-    });
+    const [user, catalogIndex] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: req.user.userId },
+        include: { profiles: true },
+      }),
+      loadActiveCatalogIndex(),
+    ]);
 
     if (!user) {
       return res.status(404).json({ error: "User not found." });
@@ -311,7 +383,7 @@ exports.getProfile = async (req, res) => {
 
     const streakData = await updateAndGetStreak(req.user.userId);
 
-    return res.json({ profile: formatProfile(user, streakData) });
+    return res.json({ profile: formatProfile(user, streakData, catalogIndex) });
   } catch (error) {
     console.error("Get Profile Error:", error);
     return res.status(500).json({ error: "Failed to fetch profile." });
@@ -340,7 +412,21 @@ exports.checkInStreak = async (req, res) => {
 
 exports.updateProfile = async (req, res) => {
   try {
-    const { fullName, targetExam, targetExamDate, age, school, avatarUrl } = req.body;
+    const {
+      fullName,
+      targetExam,
+      targetExamSlugs,
+      targetExamDate,
+      preparationLevel,
+      dailyStudyMinutes,
+      preferredLanguage,
+      onboardingStep,
+      onboardingCompleted,
+      skipOnboarding,
+      age,
+      school,
+      avatarUrl,
+    } = req.body;
 
     const fullNameCheck = validateProfileStringField(fullName, {
       fieldName: "fullName",
@@ -362,6 +448,33 @@ exports.updateProfile = async (req, res) => {
       return res.status(400).json({ error: targetExamCheck.error });
     }
 
+    const prepLevelCheck = validatePreparationLevel(preparationLevel);
+    if (prepLevelCheck.error) {
+      return res.status(400).json({ error: prepLevelCheck.error });
+    }
+
+    const studyMinutesCheck = validateDailyStudyMinutes(dailyStudyMinutes);
+    if (studyMinutesCheck.error) {
+      return res.status(400).json({ error: studyMinutesCheck.error });
+    }
+
+    const languageCheck = validatePreferredLanguage(preferredLanguage);
+    if (languageCheck.error) {
+      return res.status(400).json({ error: languageCheck.error });
+    }
+
+    const stepCheck = validateOnboardingStep(onboardingStep);
+    if (stepCheck.error) {
+      return res.status(400).json({ error: stepCheck.error });
+    }
+
+    if (onboardingCompleted !== undefined && typeof onboardingCompleted !== "boolean") {
+      return res.status(400).json({ error: "onboardingCompleted must be a boolean." });
+    }
+    if (skipOnboarding !== undefined && typeof skipOnboarding !== "boolean") {
+      return res.status(400).json({ error: "skipOnboarding must be a boolean." });
+    }
+
     const schoolCheck = validateProfileStringField(school, {
       fieldName: "school",
       maxLength: PROFILE_LIMITS.schoolMax,
@@ -381,10 +494,13 @@ exports.updateProfile = async (req, res) => {
       return res.status(400).json({ error: avatarCheck.error });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: req.user.userId },
-      include: { profiles: true },
-    });
+    const [user, catalogIndex] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: req.user.userId },
+        include: { profiles: true },
+      }),
+      loadActiveCatalogIndex(),
+    ]);
 
     if (!user || !user.profiles) {
       return res.status(404).json({ error: "Profile not found." });
@@ -392,9 +508,51 @@ exports.updateProfile = async (req, res) => {
 
     const updateData = {};
     if (!fullNameCheck.omitted) updateData.fullName = fullNameCheck.value;
-    if (!targetExamCheck.omitted) updateData.targetExam = targetExamCheck.value;
     if (!schoolCheck.omitted) updateData.school = schoolCheck.value ?? "";
     if (!avatarCheck.omitted) updateData.avatarUrl = avatarCheck.value;
+    if (!prepLevelCheck.omitted) updateData.preparationLevel = prepLevelCheck.value;
+    if (!studyMinutesCheck.omitted) updateData.dailyStudyMinutes = studyMinutesCheck.value;
+    if (!languageCheck.omitted) updateData.preferredLanguage = languageCheck.value;
+
+    // Validate and synchronize multi-exam slugs and primary targetExam
+    let nextSlugs = null;
+    if (targetExamSlugs !== undefined) {
+      const resolvedList = resolveTargetExamSelections(catalogIndex, targetExamSlugs);
+      if (resolvedList.error) {
+        return res.status(400).json({ error: resolvedList.error });
+      }
+      nextSlugs = [...resolvedList.slugs];
+    }
+
+    if (!targetExamCheck.omitted) {
+      const matchedPrimary = findCatalogExam(catalogIndex, targetExamCheck.value);
+      if (!matchedPrimary || !matchedPrimary.slug) {
+        return res.status(400).json({
+          error: `Invalid or inactive target examination: ${targetExamCheck.value}`,
+        });
+      }
+      const baseSlugs =
+        nextSlugs !== null
+          ? nextSlugs
+          : Array.isArray(user.profiles.targetExamSlugs)
+          ? user.profiles.targetExamSlugs
+          : [];
+      const reordered = [
+        matchedPrimary.slug,
+        ...baseSlugs.filter((s) => s !== matchedPrimary.slug),
+      ].slice(0, MAX_TARGET_EXAMS);
+      updateData.targetExamSlugs = reordered;
+      updateData.targetExam = matchedPrimary.displayName;
+    } else if (nextSlugs !== null) {
+      updateData.targetExamSlugs = nextSlugs;
+      if (nextSlugs.length > 0) {
+        const primary = findCatalogExam(catalogIndex, nextSlugs[0]);
+        updateData.targetExam = primary?.displayName || "";
+      } else {
+        updateData.targetExam = "";
+      }
+    }
+
     if (targetExamDate !== undefined) {
       if (targetExamDate === "" || targetExamDate === null) {
         updateData.targetExamDate = null;
@@ -411,6 +569,7 @@ exports.updateProfile = async (req, res) => {
         updateData.targetExamDate = parsed;
       }
     }
+
     if (age !== undefined) {
       if (age === "" || age === null) {
         updateData.age = null;
@@ -427,6 +586,17 @@ exports.updateProfile = async (req, res) => {
       }
     }
 
+    const markComplete = onboardingCompleted === true || skipOnboarding === true;
+    if (markComplete) {
+      updateData.onboardingCompleted = true;
+      updateData.onboardingStep = 5;
+      // Always generate onboardingCompletedAt on the server
+      updateData.onboardingCompletedAt = user.profiles.onboardingCompletedAt || new Date();
+    } else if (!stepCheck.omitted) {
+      // Preserve existing onboardingCompleted=true when editing preferences after completion
+      updateData.onboardingStep = user.profiles.onboardingCompleted ? 5 : stepCheck.value;
+    }
+
     await prisma.profile.update({
       where: { userId: user.id },
       data: updateData,
@@ -439,7 +609,7 @@ exports.updateProfile = async (req, res) => {
 
     return res.json({
       message: "Profile updated successfully.",
-      profile: formatProfile(updatedUser),
+      profile: formatProfile(updatedUser, null, catalogIndex),
     });
   } catch (error) {
     console.error("Update Profile Error:", error);

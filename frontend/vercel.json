@@ -12,7 +12,7 @@
       ]
     },
     {
-      "source": "/(login|login\\.html|profile|profile\\.html|admin|admin\\.html)",
+      "source": "/(login|login\\.html|onboarding|onboarding\\.html|profile|profile\\.html|admin|admin\\.html)",
       "headers": [
         { "key": "X-Robots-Tag", "value": "noindex, nofollow, noarchive" }
       ]

@@ -207,7 +207,11 @@ async function main() {
     console.log("");
     console.log("Next: Log out (if currently signed in) and sign in via /login to access /admin.");
   } finally {
-    await prisma.$disconnect().catch(() => {});
+    await (
+      typeof prisma.closeDatabaseConnections === "function"
+        ? prisma.closeDatabaseConnections()
+        : prisma.$disconnect()
+    ).catch(() => {});
   }
 }
 

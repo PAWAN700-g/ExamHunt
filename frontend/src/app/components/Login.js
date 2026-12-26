@@ -9,7 +9,6 @@ import {
   registerUser,
   requestPasswordReset,
 } from "../../lib/apiClient";
-import { EXAM_OPTIONS } from "../../lib/profileApi";
 
 function validatePasswordWithConfirmation(password, confirmPassword) {
   if (
@@ -39,7 +38,6 @@ const Login = () => {
   const [authMode, setAuthMode] = useState("login"); // "login" | "register" | "forgot-request" | "forgot-verify" | "forgot-success"
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
-  const [targetExam, setTargetExam] = useState("JEE Mains");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [otp, setOtp] = useState("");
@@ -99,15 +97,19 @@ const Login = () => {
             fullName: fullName.trim(),
             email: trimmedEmail,
             password,
-            targetExam,
           })
         : await loginUser({
             email: trimmedEmail,
             password,
           });
-      router.push(
-        isAdminRole(authResult?.user?.role) ? "/admin" : "/pages/dashboard"
-      );
+      const loggedInUser = authResult?.user;
+      if (isAdminRole(loggedInUser?.role)) {
+        router.push("/admin");
+      } else if (loggedInUser && loggedInUser.onboardingCompleted === false) {
+        router.push("/onboarding");
+      } else {
+        router.push("/pages/dashboard");
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Authentication failed. Please try again."
@@ -374,22 +376,6 @@ const Login = () => {
           className={INPUT_CLASS}
           required
         />
-
-        {isRegistering && (
-          <div>
-            <select
-              value={targetExam}
-              onChange={(e) => setTargetExam(e.target.value)}
-              className="bg-slate-950/80 border border-slate-800 text-slate-100 p-3 rounded-lg focus:outline-none focus:border-blue-500/80 focus:ring-1 focus:ring-blue-500/30 transition-all duration-200 w-full text-sm"
-            >
-              {EXAM_OPTIONS.map((opt) => (
-                <option key={opt} value={opt} className="bg-slate-900">
-                  Target Exam: {opt}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
 
         <div className="flex flex-col space-y-1.5">
           <input

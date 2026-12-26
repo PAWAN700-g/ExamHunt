@@ -170,6 +170,12 @@ const getExamCatalog = async (req, res) => {
 
 // Get a single active exam dashboard payload by slug (only published papers with >= 1 question)
 const getExamBySlug = async (req, res) => {
+  res.setHeader(
+    "Cache-Control",
+    "private, no-store, no-cache, must-revalidate"
+  );
+  res.setHeader("Pragma", "no-cache");
+  res.setHeader("Vary", "Authorization");
   try {
     const rawSlug = typeof req.params.slug === "string" ? req.params.slug.trim().toLowerCase() : "";
     if (!rawSlug) {
@@ -215,7 +221,7 @@ const getExamBySlug = async (req, res) => {
       return res.status(404).json({ error: "Exam not found or currently inactive." });
     }
 
-    const publishedPapers = (exam.shifts || [])
+    const allPublishedPapers = (exam.shifts || [])
       .filter((s) => (s._count?.questions || 0) > 0)
       .map((s) => ({
         id: s.id,
@@ -234,7 +240,157 @@ const getExamBySlug = async (req, res) => {
         negativeMarks: s.negativeMarks,
         source: s.source || "",
         questionCount: s._count?.questions || 0,
+        attemptStatus: req.user?.userId ? "NOT_ATTEMPTED" : null,
+        activeAttemptId: null,
+        remainingSeconds: null,
+        latestSubmittedAttemptId: null,
+        latestScore: null,
+        submittedCount: 0,
       }));
+
+    // Enrich with strictly authenticated student's own attempt state (never leaks answers)
+    let completedPapersCount = 0;
+    if (req.user?.userId && allPublishedPapers.length > 0) {
+      const shiftIds = allPublishedPapers.map((p) => p.id);
+      const userAttempts = await prisma.testAttempt.findMany({
+        where: {
+          userId: req.user.userId,
+          shiftId: { in: shiftIds },
+        },
+        orderBy: { startedAt: "desc" },
+        select: {
+          id: true,
+          shiftId: true,
+          status: true,
+          expiresAt: true,
+          score: true,
+          submittedAt: true,
+        },
+      });
+
+      const nowMs = Date.now();
+      const attemptByShift = new Map();
+      for (const att of userAttempts) {
+        if (!attemptByShift.has(att.shiftId)) {
+          attemptByShift.set(att.shiftId, {
+            active: null,
+            latestSubmitted: null,
+            submittedCount: 0,
+          });
+        }
+        const bucket = attemptByShift.get(att.shiftId);
+        if (att.status === "IN_PROGRESS" && att.expiresAt) {
+          const rem = Math.floor((new Date(att.expiresAt).getTime() - nowMs) / 1000);
+          if (rem > 0 && !bucket.active) {
+            bucket.active = { id: att.id, remainingSeconds: rem };
+          }
+        } else if (att.status === "SUBMITTED") {
+          bucket.submittedCount += 1;
+          if (!bucket.latestSubmitted) {
+            bucket.latestSubmitted = { id: att.id, score: att.score };
+          }
+        }
+      }
+
+      for (const paper of allPublishedPapers) {
+        const info = attemptByShift.get(paper.id);
+        if (!info) continue;
+        paper.submittedCount = info.submittedCount;
+        if (info.latestSubmitted) {
+          paper.latestSubmittedAttemptId = info.latestSubmitted.id;
+          paper.latestScore = info.latestSubmitted.score;
+          completedPapersCount += 1;
+        }
+        if (info.active) {
+          paper.attemptStatus = "IN_PROGRESS";
+          paper.activeAttemptId = info.active.id;
+          paper.remainingSeconds = info.active.remainingSeconds;
+        } else if (info.latestSubmitted) {
+          paper.attemptStatus = "SUBMITTED";
+        }
+      }
+    }
+
+    const countsByMode = {
+      FULL_LENGTH: 0,
+      SECTIONAL: 0,
+      SUBJECT_WISE: 0,
+      CHAPTER_WISE: 0,
+      PREVIOUS_YEAR: 0,
+    };
+    const yearSet = new Set();
+    const sessionSet = new Set();
+    for (const p of allPublishedPapers) {
+      countsByMode[p.testType] = (countsByMode[p.testType] || 0) + 1;
+      if (Number.isFinite(p.year)) yearSet.add(p.year);
+      if (p.session && p.session.trim()) sessionSet.add(p.session.trim());
+    }
+
+    const availableYears = Array.from(yearSet).sort((a, b) => b - a);
+    const availableSessions = Array.from(sessionSet).sort((a, b) => a.localeCompare(b));
+
+    // Optional server-side filtering & pagination
+    const qSearch = typeof req.query.search === "string" ? req.query.search.trim().toLowerCase() : "";
+    const qTestType = typeof req.query.testType === "string" ? req.query.testType.trim().toUpperCase() : "";
+    const qYear = req.query.year ? parseInt(String(req.query.year), 10) : null;
+    const qSession = typeof req.query.session === "string" ? req.query.session.trim() : "";
+    const qSubjectId = typeof req.query.subjectId === "string" ? req.query.subjectId.trim() : "";
+    const qChapterId = typeof req.query.chapterId === "string" ? req.query.chapterId.trim() : "";
+    const qAttemptStatus =
+      typeof req.query.attemptStatus === "string" ? req.query.attemptStatus.trim().toUpperCase() : "";
+
+    let filtered = allPublishedPapers;
+    if (qTestType && Object.prototype.hasOwnProperty.call(countsByMode, qTestType)) {
+      filtered = filtered.filter((p) => p.testType === qTestType);
+    }
+    if (qYear && Number.isFinite(qYear)) {
+      filtered = filtered.filter((p) => p.year === qYear);
+    }
+    if (qSession) {
+      filtered = filtered.filter((p) => (p.session || "").trim() === qSession);
+    }
+    if (qSubjectId) {
+      filtered = filtered.filter((p) => p.subjectId === qSubjectId);
+    }
+    if (qChapterId) {
+      filtered = filtered.filter((p) => p.chapterId === qChapterId);
+    }
+    if (qAttemptStatus && req.user?.userId) {
+      filtered = filtered.filter((p) => p.attemptStatus === qAttemptStatus);
+    }
+    if (qSearch) {
+      filtered = filtered.filter((p) =>
+        `${p.name} ${p.session} ${p.year} ${p.subjectName || ""} ${p.chapterName || ""}`
+          .toLowerCase()
+          .includes(qSearch)
+      );
+    }
+
+    let publishedPapers = filtered;
+    let pagination = null;
+    if (req.query.page !== undefined || req.query.limit !== undefined) {
+      const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
+      const limit = Math.min(50, Math.max(1, parseInt(String(req.query.limit || "12"), 10) || 12));
+      const total = filtered.length;
+      const totalPages = Math.max(1, Math.ceil(total / limit));
+      const clampedPage = Math.min(page, totalPages);
+      const start = (clampedPage - 1) * limit;
+      publishedPapers = filtered.slice(start, start + limit);
+      pagination = {
+        page: clampedPage,
+        limit,
+        total,
+        totalPages,
+        hasNextPage: clampedPage < totalPages,
+        hasPrevPage: clampedPage > 1,
+      };
+    }
+
+    const totalPublishedPapers = allPublishedPapers.length;
+    const completionPercentage =
+      totalPublishedPapers > 0
+        ? Math.round((completedPapersCount / totalPublishedPapers) * 100)
+        : 0;
 
     return res.status(200).json({
       exam: {
@@ -249,7 +405,17 @@ const getExamBySlug = async (req, res) => {
         defaultNegativeMarks: exam.defaultNegativeMarks,
         subjects: exam.subjects,
         publishedPapers,
-        isAvailable: publishedPapers.length > 0,
+        totalPublishedPapers,
+        countsByMode,
+        availableYears,
+        availableSessions,
+        completionStats: {
+          totalPublishedPapers,
+          completedPapersCount,
+          completionPercentage,
+        },
+        pagination,
+        isAvailable: totalPublishedPapers > 0,
       },
     });
   } catch (error) {

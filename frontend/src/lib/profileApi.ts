@@ -8,13 +8,113 @@ export type StreakData = {
   streakHistory: string[];
 };
 
+export type PreparationLevel =
+  | "BEGINNER"
+  | "INTERMEDIATE"
+  | "ADVANCED"
+  | "REVISION";
+
+export type PreferredLanguage = "English" | "Hindi" | "Bilingual";
+
+export type TargetExamSummary = {
+  id: string;
+  slug: string;
+  name: string;
+  displayName: string;
+  categorySlug: string | null;
+  categoryName: string | null;
+};
+
+export const PREPARATION_LEVEL_OPTIONS: Array<{
+  value: PreparationLevel;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "BEGINNER",
+    label: "Beginner",
+    description: "Starting fresh with core syllabus topics and fundamentals.",
+  },
+  {
+    value: "INTERMEDIATE",
+    label: "Intermediate",
+    description: "Covered core chapters and now building speed and accuracy.",
+  },
+  {
+    value: "ADVANCED",
+    label: "Advanced",
+    description: "Strong conceptual hold; aiming for top ranks with full mocks.",
+  },
+  {
+    value: "REVISION",
+    label: "Revision stage",
+    description: "Focused on final syllabus revision, PYQs, and timed analysis.",
+  },
+];
+
+export const DAILY_STUDY_OPTIONS: Array<{
+  minutes: 30 | 60 | 120 | 180 | 240;
+  label: string;
+  description: string;
+}> = [
+  { minutes: 30, label: "30 minutes", description: "Quick daily question sprint" },
+  { minutes: 60, label: "1 hour", description: "Consistent daily concept practice" },
+  { minutes: 120, label: "2 hours", description: "Focused sectional and PYQ drills" },
+  { minutes: 180, label: "3 hours", description: "Deep subject mastery & review" },
+  { minutes: 240, label: "4+ hours", description: "Full mock simulations & intensive prep" },
+];
+
+export const PREFERRED_LANGUAGE_OPTIONS: Array<{
+  value: PreferredLanguage;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: "English",
+    label: "English",
+    description: "Default study preference for English-medium preparation.",
+  },
+  {
+    value: "Hindi",
+    label: "Hindi",
+    description: "Saves Hindi as your preferred study language profile setting.",
+  },
+  {
+    value: "Bilingual",
+    label: "Bilingual",
+    description: "Comfort with both English and Hindi terminology.",
+  },
+];
+
+export function formatPreparationLevelLabel(level?: string | null): string {
+  if (!level) return "Not set";
+  const match = PREPARATION_LEVEL_OPTIONS.find((o) => o.value === level);
+  return match ? match.label : level;
+}
+
+export function formatStudyDurationLabel(minutes?: number | null): string {
+  if (!minutes) return "Not set";
+  const match = DAILY_STUDY_OPTIONS.find((o) => o.minutes === minutes);
+  return match ? match.label : `${minutes} minutes`;
+}
+
 export type UserProfile = {
   id: string;
   email: string;
+  role?: string;
   fullName: string;
   targetExam: string;
+  targetExamSlug?: string | null;
+  targetExamSlugs?: string[];
+  targetExams?: TargetExamSummary[];
   targetExamDate?: string | null;
   daysRemaining?: number | null;
+  preparationLevel?: PreparationLevel | null;
+  dailyStudyMinutes?: number | null;
+  preferredLanguage?: PreferredLanguage;
+  onboardingCompleted?: boolean;
+  onboardingStep?: number;
+  onboardingCompletedAt?: string | null;
   age: number | null;
   school: string;
   avatarUrl: string | null;
@@ -50,10 +150,27 @@ export async function fetchProfile(): Promise<UserProfile> {
   return result.profile;
 }
 
-export async function updateProfile(
-  data: Partial<
-    Pick<UserProfile, "fullName" | "targetExam" | "targetExamDate" | "age" | "school">
+export type UpdateProfilePayload = Partial<
+  Pick<
+    UserProfile,
+    | "fullName"
+    | "targetExam"
+    | "targetExamSlugs"
+    | "targetExamDate"
+    | "preparationLevel"
+    | "dailyStudyMinutes"
+    | "preferredLanguage"
+    | "onboardingStep"
+    | "onboardingCompleted"
+    | "age"
+    | "school"
   >
+> & {
+  skipOnboarding?: boolean;
+};
+
+export async function updateProfile(
+  data: UpdateProfilePayload
 ): Promise<UserProfile> {
   const result = await apiRequest<{ profile: UserProfile }>("/api/profile", {
     method: "PATCH",

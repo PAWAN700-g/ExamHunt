@@ -196,7 +196,11 @@ async function main() {
       "Next: Sign in again via /login to obtain a fresh SUPER_ADMIN session for /admin."
     );
   } finally {
-    await prisma.$disconnect().catch(() => {});
+    await (
+      typeof prisma.closeDatabaseConnections === "function"
+        ? prisma.closeDatabaseConnections()
+        : prisma.$disconnect()
+    ).catch(() => {});
   }
 }
 

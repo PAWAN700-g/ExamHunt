@@ -19,6 +19,10 @@ export type AuthUser = {
   role: UserRole;
   fullName: string;
   targetExam?: string;
+  targetExamSlug?: string | null;
+  targetExamSlugs?: string[];
+  onboardingCompleted?: boolean;
+  onboardingStep?: number;
 };
 
 export function isAdminRole(role?: string | null): boolean {
@@ -46,6 +50,7 @@ export function setAuthSession(token: string, user: Partial<AuthUser>) {
   if (typeof window === "undefined") return;
   localStorage.setItem("token", token);
   localStorage.setItem("backendToken", token);
+  if (user.id) localStorage.setItem("userId", user.id);
   if (user.fullName) localStorage.setItem("displayName", user.fullName);
   if (user.email) localStorage.setItem("userEmail", user.email);
   if (user.role) localStorage.setItem("userRole", user.role);
@@ -55,6 +60,7 @@ export function clearAuthSession() {
   if (typeof window === "undefined") return;
   localStorage.removeItem("token");
   localStorage.removeItem("backendToken");
+  localStorage.removeItem("userId");
   localStorage.removeItem("displayName");
   localStorage.removeItem("userEmail");
   localStorage.removeItem("userRole");
@@ -78,10 +84,13 @@ export async function apiRequest<T = any>(
     reqHeaders.Authorization = `Bearer ${token}`;
   }
 
+  const shouldBypassCache = auth || path.includes("/api/exams/by-slug/");
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...rest,
+      ...(shouldBypassCache && !rest.cache ? { cache: "no-store" } : {}),
       headers: reqHeaders,
     });
   } catch {

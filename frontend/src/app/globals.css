@@ -25,6 +25,51 @@ body {
   font-family: Arial, Helvetica, sans-serif;
 }
 
+html,
+body {
+  overflow-x: clip;
+  max-width: 100%;
+}
+
+/* Pre-hydration student theme rules (scoped strictly to student workspace classes) */
+html[data-student-theme="dark"] .eh-student-shell {
+  background-color: #090d1f !important;
+  color: #f1f5f9 !important;
+}
+
+html[data-student-theme="dark"] .eh-student-sidebar,
+html[data-student-theme="dark"] .eh-student-topbar,
+html[data-student-theme="dark"] .eh-student-bottomnav {
+  background-color: #0b1026 !important;
+  border-color: rgba(99, 102, 241, 0.22) !important;
+  color: #e2e8f0 !important;
+}
+
+html[data-student-theme="dark"] .eh-student-card {
+  background-color: #111833 !important;
+  border-color: #1e293b !important;
+  color: #f1f5f9 !important;
+}
+
+html[data-student-theme="dark"] .eh-student-subtle {
+  background-color: #0b1026 !important;
+  border-color: #1e293b !important;
+  color: #e2e8f0 !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html:focus-within {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 /* Hide Next.js Dev Indicator Badge ("N" icon) */
 nextjs-portal {
   display: none !important;

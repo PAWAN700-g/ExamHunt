@@ -53,19 +53,26 @@ model User {
 }
 
 model Profile {
-  id             String    @id @default(uuid())
-  userId         String    @unique
-  user           User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  fullName       String
-  targetExam     String    @default("JEE Mains")
-  targetExamDate DateTime?
-  age            Int?
-  school         String?
-  avatarUrl      String?
-  currentStreak  Int       @default(1)
-  longestStreak  Int       @default(1)
-  lastActiveDate DateTime?
-  streakHistory  Json?
+  id                    String    @id @default(uuid())
+  userId                String    @unique
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fullName              String
+  targetExam            String    @default("")
+  targetExamSlugs       String[]  @default([])
+  targetExamDate        DateTime?
+  preparationLevel      String?
+  dailyStudyMinutes     Int?
+  preferredLanguage     String    @default("English")
+  onboardingCompleted   Boolean   @default(false)
+  onboardingStep        Int       @default(1)
+  onboardingCompletedAt DateTime?
+  age                   Int?
+  school                String?
+  avatarUrl             String?
+  currentStreak         Int       @default(1)
+  longestStreak         Int       @default(1)
+  lastActiveDate        DateTime?
+  streakHistory         Json?
 }
 
 // 2. Exam Structure Models

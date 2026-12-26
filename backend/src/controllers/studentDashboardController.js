@@ -1,5 +1,10 @@
 const prisma = require("../lib/prisma");
 const { parsePaginationParams, buildPaginationMeta } = require("../lib/pagination");
+const {
+  loadActiveCatalogIndex,
+  hydrateProfileTargets,
+  isAdminRole,
+} = require("../lib/examPreferences");
 
 const REVISION_INTERVAL_STEPS = [1, 3, 7, 14, 30];
 
@@ -175,18 +180,26 @@ exports.getDashboardOverview = async (req, res) => {
       submittedAttempts,
       savedQuestionsCount,
       revisionItems,
+      catalogIndex,
     ] = await Promise.all([
       prisma.user.findUnique({
         where: { id: userId },
         select: {
           id: true,
           email: true,
+          role: true,
           profiles: {
             select: {
               fullName: true,
               school: true,
               targetExam: true,
+              targetExamSlugs: true,
               targetExamDate: true,
+              preparationLevel: true,
+              dailyStudyMinutes: true,
+              preferredLanguage: true,
+              onboardingCompleted: true,
+              onboardingStep: true,
               currentStreak: true,
               longestStreak: true,
               avatarUrl: true,
@@ -240,6 +253,7 @@ exports.getDashboardOverview = async (req, res) => {
         where: { userId },
         select: { nextReviewDate: true, lastReviewedAt: true },
       }),
+      loadActiveCatalogIndex(),
     ]);
 
     if (!user) {
@@ -247,38 +261,46 @@ exports.getDashboardOverview = async (req, res) => {
     }
 
     const profile = user.profiles;
-    const targetExamName = profile?.targetExam || "JEE Mains";
+    const targets = hydrateProfileTargets(profile, catalogIndex);
+    const targetExamName = targets.targetExam;
     const targetExamDateIso = profile?.targetExamDate
       ? new Date(profile.targetExamDate).toISOString().split("T")[0]
       : null;
 
-    // Resolve target exam in catalog cleanly (handling JEE Main <-> JEE Mains alias)
-    const targetAliases = [targetExamName];
-    if (targetExamName.toLowerCase() === "jee mains") targetAliases.push("JEE Main");
-    if (targetExamName.toLowerCase() === "jee main") targetAliases.push("JEE Mains");
+    let targetExamRecord = null;
+    if (targets.targetExamSlug || targetExamName) {
+      const targetAliases = targetExamName ? [targetExamName] : [];
+      if (targetExamName.toLowerCase() === "jee mains") targetAliases.push("JEE Main");
+      if (targetExamName.toLowerCase() === "jee main") targetAliases.push("JEE Mains");
 
-    const targetExamRecord = await prisma.exam.findFirst({
-      where: {
-        isActive: true,
-        OR: [
-          { displayName: { in: targetAliases, mode: "insensitive" } },
-          { name: { in: targetAliases, mode: "insensitive" } },
-        ],
-      },
-      select: {
-        id: true,
-        name: true,
-        displayName: true,
-        slug: true,
-        shifts: {
-          where: { status: "PUBLISHED" },
-          select: {
-            id: true,
-            _count: { select: { questions: true } },
+      targetExamRecord = await prisma.exam.findFirst({
+        where: {
+          isActive: true,
+          OR: [
+            ...(targets.targetExamSlug ? [{ slug: targets.targetExamSlug }] : []),
+            ...(targetAliases.length > 0
+              ? [
+                  { displayName: { in: targetAliases, mode: "insensitive" } },
+                  { name: { in: targetAliases, mode: "insensitive" } },
+                ]
+              : []),
+          ],
+        },
+        select: {
+          id: true,
+          name: true,
+          displayName: true,
+          slug: true,
+          shifts: {
+            where: { status: "PUBLISHED" },
+            select: {
+              id: true,
+              _count: { select: { questions: true } },
+            },
           },
         },
-      },
-    });
+      });
+    }
 
     const publishedTargetShiftIds = (targetExamRecord?.shifts || [])
       .filter((s) => (s._count?.questions || 0) > 0)
@@ -289,8 +311,8 @@ exports.getDashboardOverview = async (req, res) => {
     ).length;
 
     const targetExamProgress = {
-      targetExamName: targetExamRecord?.displayName || targetExamName,
-      targetExamSlug: targetExamRecord?.slug || null,
+      targetExamName: targetExamRecord?.displayName || targetExamName || "",
+      targetExamSlug: targetExamRecord?.slug || targets.targetExamSlug || null,
       totalPublishedPapers: publishedTargetShiftIds.length,
       attemptedPapersCount: attemptedTargetPapersCount,
       completionPercentage:
@@ -367,6 +389,8 @@ exports.getDashboardOverview = async (req, res) => {
         }
       : null;
 
+    const admin = isAdminRole(user.role);
+
     return res.json({
       welcome: {
         fullName: profile?.fullName || "Student",
@@ -375,6 +399,13 @@ exports.getDashboardOverview = async (req, res) => {
         daysRemaining: computeDaysRemaining(profile?.targetExamDate),
         activeAttempt,
         targetExamSlug: targetExamProgress.targetExamSlug,
+        targetExamSlugs: targets.targetExamSlugs,
+        targetExams: targets.targetExams,
+        preparationLevel: profile?.preparationLevel ?? null,
+        dailyStudyMinutes: profile?.dailyStudyMinutes ?? null,
+        preferredLanguage: profile?.preferredLanguage ?? "English",
+        onboardingCompleted: admin ? true : Boolean(profile?.onboardingCompleted),
+        onboardingStep: admin ? 5 : (profile?.onboardingStep ?? 1),
       },
       overview: {
         totalTestsAttempted: submittedAttempts.length,
@@ -412,9 +443,18 @@ exports.getSavedQuestions = async (req, res) => {
       typeof req.query.subject === "string" ? req.query.subject.trim() : "";
     const chapterFilter =
       typeof req.query.chapter === "string" ? req.query.chapter.trim() : "";
+    const difficultyFilter =
+      typeof req.query.difficulty === "string" ? req.query.difficulty.trim() : "";
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
 
-    const questionWhereAnd = [];
+    const questionWhereAnd = [
+      {
+        shift: {
+          status: "PUBLISHED",
+          exam: { isActive: true },
+        },
+      },
+    ];
     if (examFilter) {
       questionWhereAnd.push({
         shift: {
@@ -443,6 +483,11 @@ exports.getSavedQuestions = async (req, res) => {
         ],
       });
     }
+    if (difficultyFilter) {
+      questionWhereAnd.push({
+        difficulty: { equals: difficultyFilter, mode: "insensitive" },
+      });
+    }
     if (search) {
       questionWhereAnd.push({
         OR: [
@@ -456,10 +501,16 @@ exports.getSavedQuestions = async (req, res) => {
       });
     }
 
-    const filteredWhere =
-      questionWhereAnd.length > 0
-        ? { userId, question: { AND: questionWhereAnd } }
-        : { userId };
+    const publishedQuestionFilter = {
+      shift: {
+        status: "PUBLISHED",
+        exam: { isActive: true },
+      },
+    };
+    const filteredWhere = {
+      userId,
+      question: { AND: questionWhereAnd },
+    };
 
     const [totalSavedFiltered, savedRows, facetAndIdRows, disclosureState, revisionRows] =
       await Promise.all([
@@ -471,6 +522,7 @@ exports.getSavedQuestions = async (req, res) => {
           take: pagination.take,
           select: {
             id: true,
+            note: true,
             createdAt: true,
             question: {
               select: {
@@ -511,7 +563,7 @@ exports.getSavedQuestions = async (req, res) => {
           },
         }),
         prisma.savedQuestion.findMany({
-          where: { userId },
+          where: { userId, question: publishedQuestionFilter },
           orderBy: { createdAt: "desc" },
           select: {
             questionId: true,
@@ -519,6 +571,7 @@ exports.getSavedQuestions = async (req, res) => {
               select: {
                 subject: true,
                 topic: true,
+                difficulty: true,
                 shift: {
                   select: {
                     exam: { select: { name: true, displayName: true } },
@@ -541,6 +594,7 @@ exports.getSavedQuestions = async (req, res) => {
     const examSet = new Set();
     const subjectSet = new Set();
     const chapterSet = new Set();
+    const difficultySet = new Set();
 
     const savedQuestionIds = [];
     for (const row of facetAndIdRows) {
@@ -550,6 +604,9 @@ exports.getSavedQuestions = async (req, res) => {
       examSet.add(shift?.exam?.displayName || shift?.exam?.name || "ExamHunt");
       subjectSet.add(q?.subject || shift?.examSubject?.name || "General");
       chapterSet.add(shift?.examChapter?.name || q?.topic || "General");
+      if (q?.difficulty) {
+        difficultySet.add(q.difficulty);
+      }
     }
 
     const savedQuestions = savedRows.map((row) => {
@@ -582,6 +639,7 @@ exports.getSavedQuestions = async (req, res) => {
         correctOption: disclosed.correctOption,
         explanation: disclosed.explanation,
         answerLockedDuringActiveAttempt: disclosed.answerLockedDuringActiveAttempt,
+        note: row.note || null,
         inRevision: Boolean(rev),
         nextReviewDate: rev ? rev.nextReviewDate : null,
         savedAt: row.createdAt,
@@ -591,10 +649,12 @@ exports.getSavedQuestions = async (req, res) => {
     return res.json({
       savedQuestions,
       savedQuestionIds,
+      totalSavedCount: savedQuestionIds.length,
       filters: {
         exams: Array.from(examSet).sort(),
         subjects: Array.from(subjectSet).sort(),
         chapters: Array.from(chapterSet).sort(),
+        difficulties: Array.from(difficultySet).sort(),
       },
       pagination: buildPaginationMeta({
         page: pagination.page,
@@ -612,7 +672,11 @@ exports.bookmarkQuestion = async (req, res) => {
   try {
     const userId = req.user.userId;
     const { questionId } = req.params;
-    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : null;
+    const hasNoteField =
+      req.body && Object.prototype.hasOwnProperty.call(req.body, "note");
+    const trimmedNote =
+      typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+    const noteValue = hasNoteField ? (trimmedNote || null) : undefined;
 
     if (!questionId) {
       return res.status(400).json({ error: "questionId is required." });
@@ -620,21 +684,32 @@ exports.bookmarkQuestion = async (req, res) => {
 
     const question = await prisma.question.findUnique({
       where: { id: questionId },
-      include: { shift: { select: { status: true } } },
+      include: {
+        shift: {
+          select: {
+            status: true,
+            exam: { select: { isActive: true } },
+          },
+        },
+      },
     });
 
-    if (!question || question.shift?.status !== "PUBLISHED") {
+    if (
+      !question ||
+      question.shift?.status !== "PUBLISHED" ||
+      question.shift?.exam?.isActive === false
+    ) {
       return res.status(404).json({ error: "Question not found or unavailable." });
     }
 
     const saved = await prisma.savedQuestion.upsert({
       where: { userId_questionId: { userId, questionId } },
-      update: { ...(note !== null ? { note } : {}) },
-      create: { userId, questionId, note },
+      update: { ...(noteValue !== undefined ? { note: noteValue } : {}) },
+      create: { userId, questionId, note: noteValue ?? null },
     });
 
     return res.status(201).json({
-      message: "Question bookmarked.",
+      message: hasNoteField ? "Saved question updated." : "Question bookmarked.",
       savedQuestion: saved,
     });
   } catch (error) {
@@ -659,7 +734,7 @@ exports.unbookmarkQuestion = async (req, res) => {
   }
 };
 
-// 3. Weak Questions (Computed strictly from SUBMITTED attempts; never marks unattempted as wrong)
+// 3. Weak Questions (Computed strictly from SUBMITTED attempts on PUBLISHED active exams; never marks unattempted as wrong)
 exports.getWeakQuestions = async (req, res) => {
   try {
     const userId = req.user.userId;
@@ -667,12 +742,20 @@ exports.getWeakQuestions = async (req, res) => {
     if (pagination.error) {
       return res.status(400).json({ error: pagination.error });
     }
+    const examFilter =
+      typeof req.query.exam === "string" ? req.query.exam.trim().toLowerCase() : "";
     const subjectFilter =
       typeof req.query.subject === "string" ? req.query.subject.trim().toLowerCase() : "";
+    const chapterFilter =
+      typeof req.query.chapter === "string" ? req.query.chapter.trim().toLowerCase() : "";
 
     const [submittedAttempts, savedRows, revisionRows, disclosureState] = await Promise.all([
       prisma.testAttempt.findMany({
-        where: { userId, status: "SUBMITTED" },
+        where: {
+          userId,
+          status: "SUBMITTED",
+          shift: { status: "PUBLISHED", exam: { isActive: true } },
+        },
         orderBy: { submittedAt: "desc" },
         select: {
           id: true,
@@ -718,6 +801,7 @@ exports.getWeakQuestions = async (req, res) => {
         weakQuestions: [],
         totalWeakQuestions: 0,
         groupedBySubject: [],
+        filters: { exams: [], subjects: [], chapters: [] },
         pagination: buildPaginationMeta({
           page: pagination.page,
           limit: pagination.limit,
@@ -728,13 +812,17 @@ exports.getWeakQuestions = async (req, res) => {
 
     // Fetch lightweight taxonomy first for grouping/filtering/sorting before fetching full bodies for current page
     const metaRows = await prisma.question.findMany({
-      where: { id: { in: questionIds } },
+      where: {
+        id: { in: questionIds },
+        shift: { status: "PUBLISHED", exam: { isActive: true } },
+      },
       select: {
         id: true,
         subject: true,
         topic: true,
         shift: {
           select: {
+            exam: { select: { name: true, displayName: true } },
             examSubject: { select: { name: true } },
             examChapter: { select: { name: true } },
           },
@@ -742,21 +830,38 @@ exports.getWeakQuestions = async (req, res) => {
       },
     });
 
-    const filteredRanked = metaRows
+    const facetExamSet = new Set();
+    const facetSubjectSet = new Set();
+    const facetChapterSet = new Set();
+
+    const allRanked = metaRows
       .map((q) => {
         const agg = weakMap.get(q.id);
+        const examName = q.shift?.exam?.displayName || q.shift?.exam?.name || "Exam";
+        const subject = q.subject || q.shift?.examSubject?.name || "General";
+        const chapter = q.shift?.examChapter?.name || q.topic || "General";
+        facetExamSet.add(examName);
+        facetSubjectSet.add(subject);
+        facetChapterSet.add(chapter);
         return {
           id: q.id,
-          subject: q.subject || q.shift?.examSubject?.name || "General",
-          chapter: q.shift?.examChapter?.name || q.topic || "General",
+          examName,
+          subject,
+          chapter,
           incorrectCount: agg.incorrectCount,
           lastAttemptedAt: agg.lastAttemptedAt,
         };
       })
-      .filter((item) => !subjectFilter || item.subject.toLowerCase() === subjectFilter)
       .sort((a, b) => b.incorrectCount - a.incorrectCount);
 
-    // Group cleanly by Subject -> Chapter across all matching weak questions
+    const filteredRanked = allRanked.filter((item) => {
+      if (examFilter && item.examName.toLowerCase() !== examFilter) return false;
+      if (subjectFilter && item.subject.toLowerCase() !== subjectFilter) return false;
+      if (chapterFilter && item.chapter.toLowerCase() !== chapterFilter) return false;
+      return true;
+    });
+
+    // Group cleanly by Subject -> Chapter across matching weak questions
     const groupMap = new Map();
     for (const item of filteredRanked) {
       if (!groupMap.has(item.subject)) {
@@ -840,6 +945,7 @@ exports.getWeakQuestions = async (req, res) => {
           shiftId: q.shiftId,
           shiftName: q.shift?.name || "",
           examName: q.shift?.exam?.displayName || q.shift?.exam?.name || "Exam",
+          examSlug: q.shift?.exam?.slug || null,
           subject,
           chapter,
           difficulty: q.difficulty,
@@ -863,8 +969,14 @@ exports.getWeakQuestions = async (req, res) => {
 
     return res.json({
       weakQuestions: enriched,
-      totalWeakQuestions: filteredRanked.length,
+      totalWeakQuestions: allRanked.length,
+      filteredWeakQuestions: filteredRanked.length,
       groupedBySubject,
+      filters: {
+        exams: Array.from(facetExamSet).sort(),
+        subjects: Array.from(facetSubjectSet).sort(),
+        chapters: Array.from(facetChapterSet).sort(),
+      },
       pagination: buildPaginationMeta({
         page: pagination.page,
         limit: pagination.limit,
@@ -886,7 +998,12 @@ exports.getRevisionItems = async (req, res) => {
 
     const [items, disclosureState] = await Promise.all([
       prisma.revisionItem.findMany({
-        where: { userId },
+        where: {
+          userId,
+          question: {
+            shift: { status: "PUBLISHED", exam: { isActive: true } },
+          },
+        },
         orderBy: { nextReviewDate: "asc" },
         select: {
           id: true,
@@ -898,6 +1015,7 @@ exports.getRevisionItems = async (req, res) => {
           question: {
             select: {
               id: true,
+              shiftId: true,
               subject: true,
               topic: true,
               difficulty: true,
@@ -934,6 +1052,7 @@ exports.getRevisionItems = async (req, res) => {
       return {
         revisionId: item.id,
         questionId: q.id,
+        shiftId: q.shift?.id || q.shiftId || null,
         source: item.source,
         intervalDays: item.intervalDays,
         reviewCount: item.reviewCount,
@@ -941,6 +1060,7 @@ exports.getRevisionItems = async (req, res) => {
         nextReviewDate: item.nextReviewDate,
         isDueToday: dueDate <= endOfToday,
         examName: q.shift?.exam?.displayName || q.shift?.exam?.name || "Exam",
+        examSlug: q.shift?.exam?.slug || null,
         shiftName: q.shift?.name || "",
         subject: q.subject,
         chapter: q.shift?.examChapter?.name || q.topic || "General",
@@ -964,6 +1084,46 @@ exports.getRevisionItems = async (req, res) => {
       (i) => i.lastReviewedAt && new Date(i.lastReviewedAt) >= startOfToday
     ).length;
 
+    const subjectBreakdownMap = new Map();
+    for (const item of mapped) {
+      if (!subjectBreakdownMap.has(item.subject)) {
+        subjectBreakdownMap.set(item.subject, {
+          subject: item.subject,
+          dueCount: 0,
+          upcomingCount: 0,
+          totalCount: 0,
+          chapters: new Map(),
+        });
+      }
+      const subEntry = subjectBreakdownMap.get(item.subject);
+      subEntry.totalCount += 1;
+      if (item.isDueToday) subEntry.dueCount += 1;
+      else subEntry.upcomingCount += 1;
+
+      if (!subEntry.chapters.has(item.chapter)) {
+        subEntry.chapters.set(item.chapter, {
+          chapter: item.chapter,
+          dueCount: 0,
+          upcomingCount: 0,
+          totalCount: 0,
+        });
+      }
+      const chEntry = subEntry.chapters.get(item.chapter);
+      chEntry.totalCount += 1;
+      if (item.isDueToday) chEntry.dueCount += 1;
+      else chEntry.upcomingCount += 1;
+    }
+
+    const breakdownBySubject = Array.from(subjectBreakdownMap.values())
+      .map((s) => ({
+        subject: s.subject,
+        dueCount: s.dueCount,
+        upcomingCount: s.upcomingCount,
+        totalCount: s.totalCount,
+        chapters: Array.from(s.chapters.values()).sort((a, b) => b.dueCount - a.dueCount),
+      }))
+      .sort((a, b) => b.dueCount - a.dueCount || b.totalCount - a.totalCount);
+
     return res.json({
       dueToday,
       upcoming,
@@ -971,6 +1131,8 @@ exports.getRevisionItems = async (req, res) => {
       upcomingCount: upcoming.length,
       reviewedTodayCount,
       totalCount: mapped.length,
+      breakdownBySubject,
+      intervalScheduleDays: REVISION_INTERVAL_STEPS,
     });
   } catch (error) {
     console.error("Get Revision Items Error:", error);
@@ -995,19 +1157,40 @@ exports.scheduleRevisionItem = async (req, res) => {
 
     const question = await prisma.question.findUnique({
       where: { id: questionId },
-      include: { shift: { select: { status: true } } },
+      include: {
+        shift: {
+          select: {
+            status: true,
+            exam: { select: { isActive: true } },
+          },
+        },
+      },
     });
 
-    if (!question || question.shift?.status !== "PUBLISHED") {
+    if (
+      !question ||
+      question.shift?.status !== "PUBLISHED" ||
+      question.shift?.exam?.isActive === false
+    ) {
       return res.status(404).json({ error: "Question not found or unavailable." });
+    }
+
+    const existing = await prisma.revisionItem.findUnique({
+      where: { userId_questionId: { userId, questionId } },
+    });
+
+    if (existing) {
+      return res.status(200).json({
+        message: "Question is already in your revision schedule.",
+        alreadyScheduled: true,
+        revisionItem: existing,
+      });
     }
 
     const nextReviewDate = new Date(Date.now() + delayDays * 86400000);
 
-    const item = await prisma.revisionItem.upsert({
-      where: { userId_questionId: { userId, questionId } },
-      update: { nextReviewDate, source },
-      create: {
+    const item = await prisma.revisionItem.create({
+      data: {
         userId,
         questionId,
         source,
@@ -1019,6 +1202,7 @@ exports.scheduleRevisionItem = async (req, res) => {
 
     return res.status(201).json({
       message: "Question scheduled for daily revision.",
+      alreadyScheduled: false,
       revisionItem: item,
     });
   } catch (error) {
@@ -1033,32 +1217,60 @@ exports.completeRevisionItem = async (req, res) => {
     const { questionId } = req.params;
     const outcome = req.body?.outcome === "needs_work" ? "needs_work" : "mastered";
 
-    const existing = await prisma.revisionItem.findUnique({
-      where: { userId_questionId: { userId, questionId } },
+    const endOfToday = getEndOfTodayUtc();
+
+    const result = await prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw`
+        SELECT id, "userId", "questionId", "intervalDays", "reviewCount", "lastReviewedAt", "nextReviewDate"
+        FROM "RevisionItem"
+        WHERE "userId" = ${userId} AND "questionId" = ${questionId}
+        FOR UPDATE
+      `;
+
+      const existing = rows[0];
+      if (!existing) {
+        return {
+          status: 404,
+          body: { error: "Revision item not found for this student." },
+        };
+      }
+
+      if (new Date(existing.nextReviewDate) > endOfToday) {
+        return {
+          status: 409,
+          body: {
+            error: "This question has already been reviewed for the current cycle.",
+            duplicatePrevented: true,
+            revisionItem: existing,
+          },
+        };
+      }
+
+      const nextIntervalDays = getNextInterval(existing.intervalDays, outcome);
+      const now = new Date();
+      const nextReviewDate = new Date(now.getTime() + nextIntervalDays * 86400000);
+
+      const updated = await tx.revisionItem.update({
+        where: { id: existing.id },
+        data: {
+          lastReviewedAt: now,
+          reviewCount: { increment: 1 },
+          intervalDays: nextIntervalDays,
+          nextReviewDate,
+        },
+      });
+
+      return {
+        status: 200,
+        body: {
+          message: `Revision recorded. Next review in ${nextIntervalDays} day(s).`,
+          duplicatePrevented: false,
+          revisionItem: updated,
+        },
+      };
     });
 
-    if (!existing) {
-      return res.status(404).json({ error: "Revision item not found for this student." });
-    }
-
-    const nextIntervalDays = getNextInterval(existing.intervalDays, outcome);
-    const now = new Date();
-    const nextReviewDate = new Date(now.getTime() + nextIntervalDays * 86400000);
-
-    const updated = await prisma.revisionItem.update({
-      where: { id: existing.id },
-      data: {
-        lastReviewedAt: now,
-        reviewCount: { increment: 1 },
-        intervalDays: nextIntervalDays,
-        nextReviewDate,
-      },
-    });
-
-    return res.json({
-      message: `Revision recorded. Next review in ${nextIntervalDays} day(s).`,
-      revisionItem: updated,
-    });
+    return res.status(result.status).json(result.body);
   } catch (error) {
     console.error("Complete Revision Error:", error);
     return res.status(500).json({ error: "Failed to update revision progress." });
