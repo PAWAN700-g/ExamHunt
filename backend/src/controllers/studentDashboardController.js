@@ -126,7 +126,7 @@ async function getShiftDisclosureState(userId) {
 }
 
 function isShiftDisclosureAllowed(shift, disclosureState) {
-  if (!shift || shift.status !== "PUBLISHED" || shift.exam?.isActive === false) {
+  if (!shift) {
     return false;
   }
   if (disclosureState.inProgressShiftIds.has(shift.id)) {
@@ -447,14 +447,7 @@ exports.getSavedQuestions = async (req, res) => {
       typeof req.query.difficulty === "string" ? req.query.difficulty.trim() : "";
     const search = typeof req.query.search === "string" ? req.query.search.trim() : "";
 
-    const questionWhereAnd = [
-      {
-        shift: {
-          status: "PUBLISHED",
-          exam: { isActive: true },
-        },
-      },
-    ];
+    const questionWhereAnd = [];
     if (examFilter) {
       questionWhereAnd.push({
         shift: {
@@ -501,16 +494,11 @@ exports.getSavedQuestions = async (req, res) => {
       });
     }
 
-    const publishedQuestionFilter = {
-      shift: {
-        status: "PUBLISHED",
-        exam: { isActive: true },
-      },
-    };
-    const filteredWhere = {
-      userId,
-      question: { AND: questionWhereAnd },
-    };
+    const publishedQuestionFilter = {};
+    const filteredWhere =
+      questionWhereAnd.length > 0
+        ? { userId, question: { AND: questionWhereAnd } }
+        : { userId };
 
     const [totalSavedFiltered, savedRows, facetAndIdRows, disclosureState, revisionRows] =
       await Promise.all([
@@ -694,11 +682,18 @@ exports.bookmarkQuestion = async (req, res) => {
       },
     });
 
-    if (
-      !question ||
-      question.shift?.status !== "PUBLISHED" ||
-      question.shift?.exam?.isActive === false
-    ) {
+    const isPublishedActive =
+      question?.shift?.status === "PUBLISHED" &&
+      question?.shift?.exam?.isActive !== false;
+    let allowedHistoricalSubmit = false;
+    if (!isPublishedActive && question) {
+      const priorSubmitted = await prisma.testAttempt.findFirst({
+        where: { userId, shiftId: question.shiftId, status: "SUBMITTED" },
+        select: { id: true },
+      });
+      allowedHistoricalSubmit = Boolean(priorSubmitted);
+    }
+    if (!question || (!isPublishedActive && !allowedHistoricalSubmit)) {
       return res.status(404).json({ error: "Question not found or unavailable." });
     }
 
@@ -754,7 +749,6 @@ exports.getWeakQuestions = async (req, res) => {
         where: {
           userId,
           status: "SUBMITTED",
-          shift: { status: "PUBLISHED", exam: { isActive: true } },
         },
         orderBy: { submittedAt: "desc" },
         select: {
@@ -814,7 +808,6 @@ exports.getWeakQuestions = async (req, res) => {
     const metaRows = await prisma.question.findMany({
       where: {
         id: { in: questionIds },
-        shift: { status: "PUBLISHED", exam: { isActive: true } },
       },
       select: {
         id: true,
@@ -1000,9 +993,6 @@ exports.getRevisionItems = async (req, res) => {
       prisma.revisionItem.findMany({
         where: {
           userId,
-          question: {
-            shift: { status: "PUBLISHED", exam: { isActive: true } },
-          },
         },
         orderBy: { nextReviewDate: "asc" },
         select: {
@@ -1167,11 +1157,18 @@ exports.scheduleRevisionItem = async (req, res) => {
       },
     });
 
-    if (
-      !question ||
-      question.shift?.status !== "PUBLISHED" ||
-      question.shift?.exam?.isActive === false
-    ) {
+    const revPublishedActive =
+      question?.shift?.status === "PUBLISHED" &&
+      question?.shift?.exam?.isActive !== false;
+    let revHistoricalSubmit = false;
+    if (!revPublishedActive && question) {
+      const priorSubmitted = await prisma.testAttempt.findFirst({
+        where: { userId, shiftId: question.shiftId, status: "SUBMITTED" },
+        select: { id: true },
+      });
+      revHistoricalSubmit = Boolean(priorSubmitted);
+    }
+    if (!question || (!revPublishedActive && !revHistoricalSubmit)) {
       return res.status(404).json({ error: "Question not found or unavailable." });
     }
 

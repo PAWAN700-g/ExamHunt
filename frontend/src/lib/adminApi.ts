@@ -137,14 +137,38 @@ export interface AdminExam {
   chapterName?: string | null;
   durationMinutes: number;
   maxMarks: number;
+  calculatedMaxMarks?: number;
   positiveMarks: number;
   negativeMarks: number;
   status: ExamStatus;
   source: string;
   questionCount: number;
   attemptCount: number;
+  isLocked?: boolean;
+  hasAttempts?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PublishReadinessCheck {
+  key: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface PublishReadinessReport {
+  ready: boolean;
+  questionCount: number;
+  mcqCount: number;
+  numericalCount: number;
+  invalidQuestionCount: number;
+  calculatedMaxMarks: number;
+  configuredMaxMarks: number;
+  durationMinutes: number;
+  checks: PublishReadinessCheck[];
+  errors: string[];
+  warnings: string[];
 }
 
 export interface AdminQuestion {
@@ -165,12 +189,16 @@ export interface AdminQuestion {
   positiveMarks: number;
   negativeMarks: number;
   createdAt: string;
+  isLocked?: boolean;
+  lockReason?: string | null;
   shift?: {
     id: string;
     name: string;
     year: number;
     status?: ExamStatus;
-    exam?: { name: string };
+    examId?: string;
+    attemptCount?: number;
+    exam?: { name: string; displayName?: string };
   };
 }
 
@@ -202,6 +230,8 @@ export interface ImportPreviewResponse {
   validCount: number;
   invalidCount: number;
   duplicateCount: number;
+  isLocked?: boolean;
+  lockError?: string | null;
   previewRows: ImportPreviewRow[];
 }
 
@@ -340,6 +370,29 @@ export function updateAdminExam(
   );
 }
 
+export function fetchPublishReadiness(shiftId: string) {
+  return apiRequest<{
+    shiftId: string;
+    name: string;
+    status: ExamStatus;
+    attemptCount: number;
+    readiness: PublishReadinessReport;
+  }>(`/api/admin/exams/${encodeURIComponent(shiftId)}/publish-readiness`, {
+    auth: true,
+  });
+}
+
+export function duplicateAdminExam(shiftId: string, name?: string) {
+  return apiRequest<{ message: string; exam: AdminExam }>(
+    `/api/admin/exams/${encodeURIComponent(shiftId)}/duplicate`,
+    {
+      method: "POST",
+      auth: true,
+      body: JSON.stringify(name ? { name } : {}),
+    }
+  );
+}
+
 export function fetchAdminQuestions(params: {
   search?: string;
   subject?: string;
@@ -465,6 +518,7 @@ export function confirmAdminQuestionImport(payload: {
   csvText?: string;
   rows?: Record<string, unknown>[];
   fileName?: string;
+  allowPartial?: boolean;
 }) {
   return apiRequest<ImportConfirmResponse>("/api/admin/questions/import/confirm", {
     method: "POST",
@@ -624,6 +678,20 @@ export function createAdminExamSubject(examId: string, name: string) {
   );
 }
 
+export function updateAdminExamSubject(
+  subjectId: string,
+  payload: Partial<{ name: string; isActive: boolean }>
+) {
+  return apiRequest<{ message: string; subject: AdminCatalogSubject }>(
+    `/api/admin/subjects/${encodeURIComponent(subjectId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 export function deleteAdminExamSubject(subjectId: string) {
   return apiRequest<{ message: string }>(
     `/api/admin/subjects/${encodeURIComponent(subjectId)}`,
@@ -641,6 +709,20 @@ export function createAdminExamChapter(subjectId: string, name: string) {
       method: "POST",
       auth: true,
       body: JSON.stringify({ name }),
+    }
+  );
+}
+
+export function updateAdminExamChapter(
+  chapterId: string,
+  payload: Partial<{ name: string; isActive: boolean }>
+) {
+  return apiRequest<{ message: string; chapter: AdminCatalogChapter }>(
+    `/api/admin/chapters/${encodeURIComponent(chapterId)}`,
+    {
+      method: "PATCH",
+      auth: true,
+      body: JSON.stringify(payload),
     }
   );
 }

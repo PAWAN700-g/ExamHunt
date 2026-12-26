@@ -33,6 +33,8 @@ router.delete("/chapters/:chapterId", adminController.deleteExamChapter);
 // Individual Test Papers / Shifts
 router.get("/exams", adminController.listExams);
 router.post("/exams", adminController.createExam);
+router.get("/exams/:shiftId/publish-readiness", adminController.getPublishReadiness);
+router.post("/exams/:shiftId/duplicate", adminController.duplicateExam);
 router.patch("/exams/:shiftId", adminController.updateExam);
 
 router.get("/questions", adminController.listQuestions);

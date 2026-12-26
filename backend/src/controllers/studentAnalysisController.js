@@ -166,10 +166,7 @@ exports.getStudentAnalysis = async (req, res) => {
       if (dateTo) attemptWhere.submittedAt.lte = dateTo;
     }
 
-    const shiftWhere = {
-      status: "PUBLISHED",
-      exam: { isActive: true },
-    };
+    const shiftWhere = {};
     if (testTypeFilter) {
       shiftWhere.testType = testTypeFilter;
     }
@@ -178,14 +175,15 @@ exports.getStudentAnalysis = async (req, res) => {
     }
     if (examNameFilter) {
       shiftWhere.exam = {
-        isActive: true,
         OR: [
           { name: { equals: examNameFilter, mode: "insensitive" } },
           { displayName: { equals: examNameFilter, mode: "insensitive" } },
         ],
       };
     }
-    attemptWhere.shift = shiftWhere;
+    if (Object.keys(shiftWhere).length > 0) {
+      attemptWhere.shift = shiftWhere;
+    }
 
     const hasDbFilter = Boolean(
       dateFrom || dateTo || testTypeFilter || examIdFilter || examNameFilter
@@ -252,7 +250,6 @@ exports.getStudentAnalysis = async (req, res) => {
             where: {
               userId,
               status: "SUBMITTED",
-              shift: { status: "PUBLISHED", exam: { isActive: true } },
             },
             distinct: ["shiftId"],
             select: {
@@ -290,7 +287,6 @@ exports.getStudentAnalysis = async (req, res) => {
             where: {
               userId,
               status: "SUBMITTED",
-              shift: { status: "PUBLISHED", exam: { isActive: true } },
             },
           })
         : Promise.resolve(null),

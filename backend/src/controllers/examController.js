@@ -574,12 +574,26 @@ const getShiftDetails = async (req, res) => {
       },
     });
 
-    if (
-      !shift ||
-      ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
-        !["ADMIN", "SUPER_ADMIN"].includes(req.user?.role))
-    ) {
-      return res.status(404).json({ error: "Shift not found." });
+    const isAdminViewer = ["ADMIN", "SUPER_ADMIN"].includes(req.user?.role);
+    const isRestricted =
+      !shift || shift.status !== "PUBLISHED" || shift.exam?.isActive === false;
+    if (isRestricted && !isAdminViewer) {
+      let hasActiveAttempt = false;
+      if (shift && req.user?.userId) {
+        const activeAttempt = await prisma.testAttempt.findFirst({
+          where: {
+            userId: req.user.userId,
+            shiftId,
+            status: "IN_PROGRESS",
+            expiresAt: { gt: new Date() },
+          },
+          select: { id: true },
+        });
+        hasActiveAttempt = Boolean(activeAttempt);
+      }
+      if (!hasActiveAttempt) {
+        return res.status(404).json({ error: "Shift not found." });
+      }
     }
 
     return res.status(200).json(shift);

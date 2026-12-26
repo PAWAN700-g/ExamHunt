@@ -36,33 +36,50 @@ exports.startExamAttempt = async (req, res) => {
       return res.status(400).json({ error: "Paper not available yet." });
     }
 
-    const shift = await prisma.shift.findUnique({
-      where: { id: shiftId },
-      include: {
-        exam: { select: { id: true, name: true, isActive: true } },
-        questions: {
-          select: { id: true, positiveMarks: true },
-        },
-      },
-    });
-
-    if (
-      !shift ||
-      ((shift.status !== "PUBLISHED" || shift.exam?.isActive === false) &&
-        !["ADMIN", "SUPER_ADMIN"].includes(req.user?.role)) ||
-      !shift.questions ||
-      shift.questions.length === 0
-    ) {
-      return res.status(404).json({ error: "Paper not available yet." });
-    }
-
-    const durationMinutes =
-      shift.durationMinutes && shift.durationMinutes > 0
-        ? shift.durationMinutes
-        : getDurationMinutesForExam(shift.exam?.name);
     const nowMs = Date.now();
+    const isAdminViewer = ["ADMIN", "SUPER_ADMIN"].includes(req.user?.role);
 
-    const attempt = await prisma.$transaction(async (tx) => {
+    const txResult = await prisma.$transaction(async (tx) => {
+      // Lock the Shift row so concurrent publish/unpublish/question mutations serialize cleanly
+      const lockedShifts = await tx.$queryRaw`
+        SELECT id, "examId", name, "durationMinutes", status
+        FROM "Shift"
+        WHERE id = ${shiftId}
+        FOR UPDATE
+      `;
+      const lockedShift = lockedShifts[0];
+      if (!lockedShift) {
+        return { errorStatus: 404, error: "Paper not available yet." };
+      }
+
+      const [examRec, questionCount] = await Promise.all([
+        tx.exam.findUnique({
+          where: { id: lockedShift.examId },
+          select: {
+            id: true,
+            name: true,
+            isActive: true,
+            category: { select: { isActive: true } },
+          },
+        }),
+        tx.question.count({ where: { shiftId } }),
+      ]);
+
+      if (
+        ((lockedShift.status !== "PUBLISHED" ||
+          examRec?.isActive === false ||
+          examRec?.category?.isActive === false) &&
+          !isAdminViewer) ||
+        questionCount === 0
+      ) {
+        return { errorStatus: 404, error: "Paper not available yet." };
+      }
+
+      const durationMinutes =
+        lockedShift.durationMinutes && lockedShift.durationMinutes > 0
+          ? lockedShift.durationMinutes
+          : getDurationMinutesForExam(examRec?.name);
+
       // Lock any existing IN_PROGRESS attempts for this student & shift to prevent races
       const existingRows = await tx.$queryRaw`
         SELECT id, "startedAt", "expiresAt", "durationMinutes"
@@ -87,8 +104,10 @@ exports.startExamAttempt = async (req, res) => {
 
       if (activeRow) {
         return {
-          ...activeRow,
-          resumed: true,
+          attempt: { ...activeRow, resumed: true },
+          examName: examRec?.name || "JEE Main",
+          shiftName: lockedShift.name,
+          totalQuestions: questionCount,
         };
       }
 
@@ -98,7 +117,7 @@ exports.startExamAttempt = async (req, res) => {
       const created = await tx.testAttempt.create({
         data: {
           userId,
-          shiftId: shift.id,
+          shiftId: lockedShift.id,
           status: "IN_PROGRESS",
           durationMinutes,
           startedAt,
@@ -112,11 +131,18 @@ exports.startExamAttempt = async (req, res) => {
       });
 
       return {
-        ...created,
-        resumed: false,
+        attempt: { ...created, resumed: false },
+        examName: examRec?.name || "JEE Main",
+        shiftName: lockedShift.name,
+        totalQuestions: questionCount,
       };
     });
 
+    if (txResult.errorStatus) {
+      return res.status(txResult.errorStatus).json({ error: txResult.error });
+    }
+
+    const attempt = txResult.attempt;
     const expiresAtMs = new Date(attempt.expiresAt).getTime();
     const remainingSeconds = Math.max(0, Math.floor((expiresAtMs - nowMs) / 1000));
 
@@ -131,7 +157,7 @@ exports.startExamAttempt = async (req, res) => {
         JSON.stringify({
           attemptId: attempt.id,
           userId,
-          shiftId: shift.id,
+          shiftId,
           startedAt: new Date(attempt.startedAt).toISOString(),
           expiresAt: new Date(attempt.expiresAt).toISOString(),
           durationMinutes: attempt.durationMinutes,
@@ -148,10 +174,10 @@ exports.startExamAttempt = async (req, res) => {
       attemptId: attempt.id,
       attemptSessionId: attempt.id,
       resumed: attempt.resumed,
-      shiftId: shift.id,
-      examName: shift.exam?.name || "JEE Main",
-      shiftName: shift.name,
-      totalQuestions: shift.questions.length,
+      shiftId,
+      examName: txResult.examName,
+      shiftName: txResult.shiftName,
+      totalQuestions: txResult.totalQuestions,
       durationMinutes: attempt.durationMinutes,
       remainingSeconds,
       startedAt: attempt.startedAt,
@@ -556,6 +582,7 @@ exports.submitTest = async (req, res) => {
             : "A";
 
           const isNumerical =
+            String(q.questionType || "").toUpperCase() === "NUMERICAL" ||
             !q.optionA ||
             !q.optionB ||
             !q.optionC ||
@@ -568,14 +595,24 @@ exports.submitTest = async (req, res) => {
 
           let isCorrect = false;
           if (isNumerical) {
+            const parsedUser = Number(userAns);
+            const parsedKey = Number(correctOptKey);
+            const parsedTarget = Number(targetNumeric);
             isCorrect =
-              userAns === targetNumeric ||
-              parseFloat(userAns) === parseFloat(targetNumeric) ||
-              userAns === correctOptKey;
+              userAns === correctOptKey ||
+              (targetNumeric !== "" && userAns === targetNumeric) ||
+              (correctOptKey !== "" &&
+                Number.isFinite(parsedUser) &&
+                Number.isFinite(parsedKey) &&
+                Math.abs(parsedUser - parsedKey) < 1e-9) ||
+              (targetNumeric !== "" &&
+                Number.isFinite(parsedUser) &&
+                Number.isFinite(parsedTarget) &&
+                Math.abs(parsedUser - parsedTarget) < 1e-9);
           } else {
             isCorrect =
               userAns.toUpperCase() === correctOptKey.toUpperCase() ||
-              userAns === targetNumeric;
+              (targetNumeric !== "" && userAns === targetNumeric);
           }
 
           if (isCorrect) {

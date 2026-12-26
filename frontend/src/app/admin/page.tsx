@@ -8,8 +8,10 @@ import {
   Archive,
   Award,
   BookOpen,
+  Check,
   CheckCircle2,
   ClipboardList,
+  Copy,
   Download,
   Edit3,
   Eye,
@@ -49,6 +51,7 @@ import {
   type UserRole,
 } from "../../lib/apiClient";
 import { PaginationControls } from "../components/PaginationControls";
+import { LatexRenderer } from "../components/LatexRenderer";
 import {
   TEST_TYPE_LABELS,
   type PaperTestType,
@@ -66,6 +69,7 @@ import {
   deleteAdminQuestion,
   demoteAdminToStudent,
   downloadQuestionTemplateCsv,
+  duplicateAdminExam,
   fetchAdminAuditLogs,
   fetchAdminCatalogExams,
   fetchAdminCategories,
@@ -75,6 +79,7 @@ import {
   fetchAdminResults,
   fetchAdminSettings,
   fetchAdminStudents,
+  fetchPublishReadiness,
   fetchRoleAuditLogs,
   fetchSuperAdminUsers,
   previewAdminQuestionImport,
@@ -82,6 +87,8 @@ import {
   updateAdminCatalogExam,
   updateAdminCategory,
   updateAdminExam,
+  updateAdminExamChapter,
+  updateAdminExamSubject,
   updateAdminQuestion,
   type AdminAuditLog,
   type AdminCatalogExam,
@@ -96,6 +103,7 @@ import {
   type ExamStatus,
   type ImportConfirmResponse,
   type ImportPreviewResponse,
+  type PublishReadinessReport,
   type RecentStudentActivity,
   type RoleAuditDetails,
   type RoleCounts,
@@ -192,8 +200,11 @@ export default function AdminPanelPage() {
   const [catalogueCategoryFilter, setCatalogueCategoryFilter] = useState("");
   const [catalogueSearch, setCatalogueSearch] = useState("");
   const [catModalOpen, setCatModalOpen] = useState(false);
+  const [editingCategory, setEditingCategory] = useState<AdminCategory | null>(null);
   const [newCategoryName, setNewCategoryName] = useState("");
   const [newCategoryDesc, setNewCategoryDesc] = useState("");
+  const [newCategoryActive, setNewCategoryActive] = useState(true);
+  const [catSubmitting, setCatSubmitting] = useState(false);
   const [catalogExamModalOpen, setCatalogExamModalOpen] = useState(false);
   const [editingCatalogExam, setEditingCatalogExam] =
     useState<AdminCatalogExam | null>(null);
@@ -212,11 +223,22 @@ export default function AdminPanelPage() {
   const [newSubjectName, setNewSubjectName] = useState("");
   const [newChapterTargetSubId, setNewChapterTargetSubId] = useState("");
   const [newChapterName, setNewChapterName] = useState("");
+  const [editingSubjectId, setEditingSubjectId] = useState<string | null>(null);
+  const [editingSubjectName, setEditingSubjectName] = useState("");
+  const [editingChapterId, setEditingChapterId] = useState<string | null>(null);
+  const [editingChapterName, setEditingChapterName] = useState("");
 
   // Exam Paper Modal State
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [editingExam, setEditingExam] = useState<AdminExam | null>(null);
   const [examSubmitting, setExamSubmitting] = useState(false);
+  const [dupTargetExam, setDupTargetExam] = useState<AdminExam | null>(null);
+  const [dupName, setDupName] = useState("");
+  const [dupSubmitting, setDupSubmitting] = useState(false);
+  const [publishTargetExam, setPublishTargetExam] = useState<AdminExam | null>(null);
+  const [publishReadiness, setPublishReadiness] = useState<PublishReadinessReport | null>(null);
+  const [publishLoading, setPublishLoading] = useState(false);
+  const [publishingExam, setPublishingExam] = useState(false);
   const [examForm, setExamForm] = useState({
     examId: "",
     category: "JEE Main",
@@ -283,6 +305,7 @@ export default function AdminPanelPage() {
   const [importPreview, setImportPreview] = useState<ImportPreviewResponse | null>(null);
   const [importConfirmResult, setImportConfirmResult] =
     useState<ImportConfirmResponse | null>(null);
+  const [allowPartialConfirm, setAllowPartialConfirm] = useState(false);
   const [importLoading, setImportLoading] = useState(false);
 
   // Student & Result Filters
@@ -621,20 +644,62 @@ export default function AdminPanelPage() {
     }
   };
 
-  const handleCreateCategory = async (e: React.FormEvent) => {
+  const openAddCategoryModal = () => {
+    setEditingCategory(null);
+    setNewCategoryName("");
+    setNewCategoryDesc("");
+    setNewCategoryActive(true);
+    setCatModalOpen(true);
+  };
+
+  const openEditCategoryModal = (cat: AdminCategory) => {
+    setEditingCategory(cat);
+    setNewCategoryName(cat.name);
+    setNewCategoryDesc(cat.description || "");
+    setNewCategoryActive(cat.isActive);
+    setCatModalOpen(true);
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
+    setCatSubmitting(true);
     try {
-      const res = await createAdminCategory({
-        name: newCategoryName.trim(),
-        description: newCategoryDesc.trim(),
-      });
-      notify("success", res.message || "Category added.");
+      if (editingCategory) {
+        const res = await updateAdminCategory(editingCategory.id, {
+          name: newCategoryName.trim(),
+          description: newCategoryDesc.trim(),
+          isActive: newCategoryActive,
+        });
+        notify("success", res.message || "Category updated.");
+      } else {
+        const res = await createAdminCategory({
+          name: newCategoryName.trim(),
+          description: newCategoryDesc.trim(),
+        });
+        notify("success", res.message || "Category added.");
+      }
       setNewCategoryName("");
       setNewCategoryDesc("");
+      setEditingCategory(null);
       setCatModalOpen(false);
       await loadAllCoreData();
     } catch (err) {
-      notify("error", err instanceof Error ? err.message : "Failed to create category.");
+      notify("error", err instanceof Error ? err.message : "Failed to save category.");
+    } finally {
+      setCatSubmitting(false);
+    }
+  };
+
+  const handleToggleCategoryActive = async (cat: AdminCategory) => {
+    try {
+      await updateAdminCategory(cat.id, { isActive: !cat.isActive });
+      notify(
+        "success",
+        `${cat.name} is now ${!cat.isActive ? "Active" : "Inactive"}.`
+      );
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to toggle category.");
     }
   };
 
@@ -651,6 +716,33 @@ export default function AdminPanelPage() {
     }
   };
 
+  const handleRenameSubject = async (subjectId: string) => {
+    const trimmed = editingSubjectName.trim();
+    if (trimmed.length < 2) {
+      notify("error", "Subject name must be at least 2 characters.");
+      return;
+    }
+    try {
+      await updateAdminExamSubject(subjectId, { name: trimmed });
+      setEditingSubjectId(null);
+      setEditingSubjectName("");
+      notify("success", "Subject renamed.");
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to rename subject.");
+    }
+  };
+
+  const handleToggleSubjectActive = async (subId: string, currentActive: boolean) => {
+    try {
+      await updateAdminExamSubject(subId, { isActive: !currentActive });
+      notify("success", `Subject ${!currentActive ? "activated" : "deactivated"}.`);
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to update subject.");
+    }
+  };
+
   const handleAddChapter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newChapterTargetSubId || !newChapterName.trim()) return;
@@ -661,6 +753,33 @@ export default function AdminPanelPage() {
       await loadAllCoreData();
     } catch (err) {
       notify("error", err instanceof Error ? err.message : "Failed to add chapter.");
+    }
+  };
+
+  const handleRenameChapter = async (chapterId: string) => {
+    const trimmed = editingChapterName.trim();
+    if (trimmed.length < 2) {
+      notify("error", "Chapter name must be at least 2 characters.");
+      return;
+    }
+    try {
+      await updateAdminExamChapter(chapterId, { name: trimmed });
+      setEditingChapterId(null);
+      setEditingChapterName("");
+      notify("success", "Chapter renamed.");
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to rename chapter.");
+    }
+  };
+
+  const handleToggleChapterActive = async (chapterId: string, currentActive: boolean) => {
+    try {
+      await updateAdminExamChapter(chapterId, { isActive: !currentActive });
+      notify("success", `Chapter ${!currentActive ? "activated" : "deactivated"}.`);
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to update chapter.");
     }
   };
 
@@ -754,15 +873,75 @@ export default function AdminPanelPage() {
     }
   };
 
+  const openPublishReadinessModal = async (ex: AdminExam) => {
+    setPublishTargetExam(ex);
+    setPublishReadiness(null);
+    setPublishLoading(true);
+    try {
+      const res = await fetchPublishReadiness(ex.id);
+      setPublishReadiness(res.readiness);
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to check readiness.");
+      setPublishTargetExam(null);
+    } finally {
+      setPublishLoading(false);
+    }
+  };
+
+  const handleConfirmPublishExam = async () => {
+    if (!publishTargetExam) return;
+    setPublishingExam(true);
+    try {
+      const res = await updateAdminExam(publishTargetExam.id, { status: "PUBLISHED" });
+      notify("success", res.message || "Examination published successfully.");
+      setPublishTargetExam(null);
+      setPublishReadiness(null);
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Cannot publish examination.");
+    } finally {
+      setPublishingExam(false);
+    }
+  };
+
+  const openDuplicateExamModal = (ex: AdminExam) => {
+    setDupTargetExam(ex);
+    setDupName(`${ex.name} (Draft Copy)`);
+  };
+
+  const handleConfirmDuplicateExam = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!dupTargetExam) return;
+    setDupSubmitting(true);
+    try {
+      const res = await duplicateAdminExam(dupTargetExam.id, dupName.trim() || undefined);
+      notify("success", res.message || "Paper duplicated as DRAFT.");
+      setDupTargetExam(null);
+      setDupName("");
+      await loadAllCoreData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to duplicate paper.");
+    } finally {
+      setDupSubmitting(false);
+    }
+  };
+
   // ---------------- Question Handlers ----------------
   const openAddQuestionModal = (defaultShiftId?: string) => {
-    const firstShiftId = defaultShiftId || exams[0]?.id || "";
+    const firstUnlockedShift =
+      exams.find((x) => x.id === defaultShiftId && !x.isLocked) ||
+      exams.find((x) => !x.isLocked) ||
+      exams[0];
+    const firstShiftId = defaultShiftId || firstUnlockedShift?.id || "";
     const matchedExam = exams.find((x) => x.id === firstShiftId);
+    const matchedCatalog = catalogExams.find((cx) => cx.id === matchedExam?.examId);
+    const activeSubjects = (matchedCatalog?.subjects || []).filter((s) => s.isActive);
+    const defaultSubject = activeSubjects[0]?.name || "Physics";
     setEditingQuestion(null);
     setQForm({
       shiftId: firstShiftId,
       questionText: "",
-      subject: "Physics",
+      subject: defaultSubject,
       topic: "",
       difficulty: "Medium",
       questionType: "MCQ",
@@ -812,10 +991,10 @@ export default function AdminPanelPage() {
         topic: qForm.topic.trim() || "General",
         difficulty: qForm.difficulty,
         questionType: qForm.questionType,
-        optionA: qForm.optionA.trim(),
-        optionB: qForm.optionB.trim(),
-        optionC: qForm.optionC.trim(),
-        optionD: qForm.optionD.trim(),
+        optionA: qForm.questionType === "NUMERICAL" ? "" : qForm.optionA.trim(),
+        optionB: qForm.questionType === "NUMERICAL" ? "" : qForm.optionB.trim(),
+        optionC: qForm.questionType === "NUMERICAL" ? "" : qForm.optionC.trim(),
+        optionD: qForm.questionType === "NUMERICAL" ? "" : qForm.optionD.trim(),
         correctOption: qForm.correctOption.trim(),
         explanation: qForm.explanation.trim(),
         positiveMarks: Number(qForm.positiveMarks),
@@ -857,12 +1036,19 @@ export default function AdminPanelPage() {
 
   // ---------------- Bulk Import Handlers ----------------
   const openImportModal = () => {
-    setImportShiftId(qFilters.shiftId || exams[0]?.id || "");
+    const preferredShift =
+      exams.find((x) => x.id === qFilters.shiftId && !x.isLocked)?.id ||
+      exams.find((x) => !x.isLocked)?.id ||
+      qFilters.shiftId ||
+      exams[0]?.id ||
+      "";
+    setImportShiftId(preferredShift);
     setImportCsvText("");
     setImportParsedRows(null);
     setImportFileName("");
     setImportPreview(null);
     setImportConfirmResult(null);
+    setAllowPartialConfirm(false);
     setImportModalOpen(true);
   };
 
@@ -870,7 +1056,7 @@ export default function AdminPanelPage() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    const MAX_UPLOAD_BYTES = 2 * 1024 * 1024;
+    const MAX_UPLOAD_BYTES = 1024 * 1024;
     const MAX_UPLOAD_ROWS = 500;
     const MAX_UPLOAD_COLS = 25;
     const FORBIDDEN_HEADER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -880,6 +1066,7 @@ export default function AdminPanelPage() {
     setImportConfirmResult(null);
     setImportParsedRows(null);
     setImportCsvText("");
+    setAllowPartialConfirm(false);
 
     try {
       const lower = file.name.toLowerCase();
@@ -891,7 +1078,7 @@ export default function AdminPanelPage() {
         return;
       }
       if (file.size > MAX_UPLOAD_BYTES) {
-        notify("error", "File size exceeds maximum limit of 2 MB.");
+        notify("error", "File size exceeds maximum limit of 1 MB.");
         return;
       }
 
@@ -962,6 +1149,7 @@ export default function AdminPanelPage() {
 
     setImportLoading(true);
     setImportConfirmResult(null);
+    setAllowPartialConfirm(false);
     try {
       const res = await previewAdminQuestionImport({
         shiftId: importShiftId,
@@ -979,6 +1167,13 @@ export default function AdminPanelPage() {
 
   const handleConfirmImport = async () => {
     if (!importShiftId) return;
+    if (importPreview && importPreview.invalidCount > 0 && !allowPartialConfirm) {
+      notify(
+        "error",
+        "Fix invalid/duplicate rows or check the explicit partial-import confirmation checkbox first."
+      );
+      return;
+    }
     setImportLoading(true);
     try {
       const res = await confirmAdminQuestionImport({
@@ -986,6 +1181,8 @@ export default function AdminPanelPage() {
         csvText: importParsedRows ? undefined : importCsvText,
         rows: importParsedRows || undefined,
         fileName: importFileName || undefined,
+        allowPartial:
+          importPreview && importPreview.invalidCount > 0 ? allowPartialConfirm : false,
       });
       setImportConfirmResult(res);
       notify("success", res.message);
@@ -1466,6 +1663,20 @@ export default function AdminPanelPage() {
                           <td className="px-5 py-4 text-xs text-slate-600">
                             <p>{ex.durationMinutes} min</p>
                             <p>Max Marks: {ex.maxMarks}</p>
+                            {ex.questionCount > 0 && (
+                              <p
+                                className={
+                                  Math.abs((ex.calculatedMaxMarks ?? 0) - ex.maxMarks) >= 0.01
+                                    ? "font-bold text-amber-600"
+                                    : "text-emerald-700"
+                                }
+                              >
+                                Q Total: {ex.calculatedMaxMarks ?? 0}
+                                {Math.abs((ex.calculatedMaxMarks ?? 0) - ex.maxMarks) >= 0.01
+                                  ? " (Mismatch)"
+                                  : " (Matched)"}
+                              </p>
+                            )}
                             <p className="text-slate-400">
                               +{ex.positiveMarks} / {ex.negativeMarks}
                             </p>
@@ -1485,7 +1696,15 @@ export default function AdminPanelPage() {
                             </p>
                           </td>
                           <td className="px-5 py-4">
-                            <StatusBadge status={ex.status} />
+                            <div className="flex flex-col items-start gap-1">
+                              <StatusBadge status={ex.status} />
+                              {ex.isLocked && (
+                                <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                                  <Lock className="h-3 w-3" />
+                                  {ex.hasAttempts ? "Attempt-Locked" : "Live-Locked"}
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-5 py-4 text-right">
                             <div className="inline-flex flex-wrap justify-end gap-2">
@@ -1495,9 +1714,17 @@ export default function AdminPanelPage() {
                               >
                                 Edit
                               </button>
+                              <button
+                                onClick={() => openDuplicateExamModal(ex)}
+                                title="Create an editable DRAFT copy with all questions"
+                                className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                              >
+                                <Copy className="h-3 w-3" />
+                                Duplicate
+                              </button>
                               {ex.status !== "PUBLISHED" ? (
                                 <button
-                                  onClick={() => handleChangeExamStatus(ex, "PUBLISHED")}
+                                  onClick={() => openPublishReadinessModal(ex)}
                                   className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                                 >
                                   Publish
@@ -1715,6 +1942,15 @@ export default function AdminPanelPage() {
                           <p className="text-xs font-bold text-emerald-700">
                             Correct Answer: {q.correctOption}
                           </p>
+                          {q.isLocked && (
+                            <p className="inline-flex items-center gap-1.5 rounded-lg bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800">
+                              <Lock className="h-3 w-3 shrink-0" />
+                              <span>
+                                {q.lockReason ||
+                                  "Locked because paper is published or has student attempts. Duplicate the paper in Examinations to edit."}
+                              </span>
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
@@ -1726,15 +1962,27 @@ export default function AdminPanelPage() {
                             Preview
                           </button>
                           <button
+                            disabled={Boolean(q.isLocked)}
+                            title={
+                              q.isLocked
+                                ? q.lockReason || "Locked question cannot be edited"
+                                : "Edit question"
+                            }
                             onClick={() => openEditQuestionModal(q)}
-                            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                            className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                             Edit
                           </button>
                           <button
+                            disabled={Boolean(q.isLocked)}
+                            title={
+                              q.isLocked
+                                ? q.lockReason || "Locked question cannot be deleted"
+                                : "Delete question"
+                            }
                             onClick={() => setDeleteTargetQuestion(q)}
-                            className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                            className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-45"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                             Delete
@@ -1983,7 +2231,7 @@ export default function AdminPanelPage() {
                 </div>
                 <div className="flex flex-wrap gap-2.5">
                   <button
-                    onClick={() => setCatModalOpen(true)}
+                    onClick={openAddCategoryModal}
                     className="inline-flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
                   >
                     <Plus className="h-4 w-4" />
@@ -2000,31 +2248,66 @@ export default function AdminPanelPage() {
               </div>
 
               {/* Categories Bar */}
-              <div className="flex flex-wrap gap-2">
-                <button
-                  onClick={() => setCatalogueCategoryFilter("")}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
-                    !catalogueCategoryFilter
-                      ? "bg-slate-900 text-white"
-                      : "border border-slate-200 bg-white text-slate-700"
-                  }`}
-                >
-                  All Categories ({catalogExams.length})
-                </button>
-                {adminCategories.map((cat) => (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+                <div className="flex flex-wrap gap-2">
                   <button
-                    key={cat.id}
-                    onClick={() => setCatalogueCategoryFilter(cat.id)}
-                    className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold ${
-                      catalogueCategoryFilter === cat.id
-                        ? "bg-indigo-600 text-white"
+                    onClick={() => setCatalogueCategoryFilter("")}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold ${
+                      !catalogueCategoryFilter
+                        ? "bg-slate-900 text-white"
                         : "border border-slate-200 bg-white text-slate-700"
                     }`}
                   >
-                    <span>{cat.name}</span>
-                    <span className="opacity-75">({cat.examCount})</span>
+                    All Categories ({catalogExams.length})
                   </button>
-                ))}
+                  {adminCategories.map((cat) => (
+                    <div
+                      key={cat.id}
+                      className={`inline-flex items-center gap-1 rounded-xl border p-1 text-xs font-bold ${
+                        catalogueCategoryFilter === cat.id
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : cat.isActive
+                          ? "border-slate-200 bg-white text-slate-700"
+                          : "border-slate-200 bg-slate-100 text-slate-400"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setCatalogueCategoryFilter(cat.id)}
+                        className="px-2 py-0.5 text-left"
+                      >
+                        {cat.name} ({cat.examCount})
+                        {!cat.isActive ? " • Inactive" : ""}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(cat)}
+                        title={`Edit ${cat.name}`}
+                        className={`rounded-lg p-1 ${
+                          catalogueCategoryFilter === cat.id
+                            ? "hover:bg-indigo-500"
+                            : "text-slate-500 hover:bg-slate-100"
+                        }`}
+                      >
+                        <Edit3 className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleToggleCategoryActive(cat)}
+                        title={cat.isActive ? `Deactivate ${cat.name}` : `Activate ${cat.name}`}
+                        className={`rounded-lg p-1 ${
+                          catalogueCategoryFilter === cat.id
+                            ? "hover:bg-indigo-500"
+                            : cat.isActive
+                            ? "text-amber-600 hover:bg-amber-50"
+                            : "text-emerald-600 hover:bg-emerald-50"
+                        }`}
+                      >
+                        <Power className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
 
               <div className="flex items-center gap-3">
@@ -2584,12 +2867,29 @@ export default function AdminPanelPage() {
             </div>
 
             <form onSubmit={handleSaveExam} className="space-y-4 text-sm">
+              {editingExam?.isLocked && (
+                <div className="flex items-start gap-2.5 rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900">
+                  <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">
+                      {editingExam.hasAttempts
+                        ? "Attempt-Protected Paper Configuration"
+                        : "Published Paper Configuration Locked"}
+                    </p>
+                    <p className="mt-0.5">
+                      Duration, marking rules, exam target, and test type are locked to preserve result integrity. You may update title/session/source or use Duplicate as Draft.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div className="grid gap-4 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-bold text-slate-600">
                     Target Exam (Catalogue)
                   </label>
                   <select
+                    disabled={Boolean(editingExam?.isLocked)}
                     value={examForm.examId}
                     onChange={(e) => {
                       const nextId = e.target.value;
@@ -2609,7 +2909,7 @@ export default function AdminPanelPage() {
                           : {}),
                       }));
                     }}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   >
                     {catalogExams.map((ex) => (
                       <option key={ex.id} value={ex.id}>
@@ -2623,6 +2923,7 @@ export default function AdminPanelPage() {
                     Test Mode Type
                   </label>
                   <select
+                    disabled={Boolean(editingExam?.isLocked)}
                     value={examForm.testType}
                     onChange={(e) =>
                       setExamForm((p) => ({
@@ -2630,7 +2931,7 @@ export default function AdminPanelPage() {
                         testType: e.target.value as PaperTestType,
                       }))
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   >
                     {(Object.keys(TEST_TYPE_LABELS) as PaperTestType[]).map((tt) => (
                       <option key={tt} value={tt}>
@@ -2659,9 +2960,10 @@ export default function AdminPanelPage() {
                 <div className="grid gap-4 sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block text-xs font-bold text-slate-600">
-                      Subject Tag (Optional / For Subject-Wise)
+                      Subject Tag (Optional / Required for Subject-Wise)
                     </label>
                     <select
+                      disabled={Boolean(editingExam?.isLocked)}
                       value={examForm.subjectId}
                       onChange={(e) =>
                         setExamForm((p) => ({
@@ -2670,7 +2972,7 @@ export default function AdminPanelPage() {
                           chapterId: "",
                         }))
                       }
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                     >
                       <option value="">All / Multi-Subject</option>
                       {selectedPaperExamObj.subjects.map((sub) => (
@@ -2682,15 +2984,15 @@ export default function AdminPanelPage() {
                   </div>
                   <div>
                     <label className="mb-1 block text-xs font-bold text-slate-600">
-                      Chapter Tag (Optional / For Chapter-Wise)
+                      Chapter Tag (Optional / Required for Chapter-Wise)
                     </label>
                     <select
+                      disabled={!examForm.subjectId || Boolean(editingExam?.isLocked)}
                       value={examForm.chapterId}
                       onChange={(e) =>
                         setExamForm((p) => ({ ...p, chapterId: e.target.value }))
                       }
-                      disabled={!examForm.subjectId}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                     >
                       <option value="">All / No Specific Chapter</option>
                       {selectedPaperExamObj.subjects
@@ -2756,6 +3058,7 @@ export default function AdminPanelPage() {
                   </label>
                   <input
                     required
+                    disabled={Boolean(editingExam?.isLocked)}
                     type="number"
                     min={5}
                     max={360}
@@ -2763,7 +3066,7 @@ export default function AdminPanelPage() {
                     onChange={(e) =>
                       setExamForm((p) => ({ ...p, durationMinutes: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -2772,13 +3075,15 @@ export default function AdminPanelPage() {
                   </label>
                   <input
                     required
+                    disabled={Boolean(editingExam?.isLocked)}
                     type="number"
                     min={0}
+                    step="0.01"
                     value={examForm.maxMarks}
                     onChange={(e) =>
                       setExamForm((p) => ({ ...p, maxMarks: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -2787,13 +3092,15 @@ export default function AdminPanelPage() {
                   </label>
                   <input
                     required
+                    disabled={Boolean(editingExam?.isLocked)}
                     type="number"
-                    step="0.5"
+                    step="0.01"
+                    min={0}
                     value={examForm.positiveMarks}
                     onChange={(e) =>
                       setExamForm((p) => ({ ...p, positiveMarks: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
                 <div>
@@ -2802,17 +3109,57 @@ export default function AdminPanelPage() {
                   </label>
                   <input
                     required
+                    disabled={Boolean(editingExam?.isLocked)}
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     max={0}
                     value={examForm.negativeMarks}
                     onChange={(e) =>
                       setExamForm((p) => ({ ...p, negativeMarks: e.target.value }))
                     }
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
                   />
                 </div>
               </div>
+
+              {editingExam && (
+                <div
+                  className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                    editingExam.questionCount > 0 &&
+                    Math.abs(
+                      (editingExam.calculatedMaxMarks ?? 0) -
+                        Number(examForm.maxMarks || 0)
+                    ) >= 0.01
+                      ? "border-amber-200 bg-amber-50 text-amber-900"
+                      : "border-slate-200 bg-slate-50 text-slate-700"
+                  }`}
+                >
+                  <span>
+                    Questions: <strong>{editingExam.questionCount}</strong> • Calculated
+                    Question Total:{" "}
+                    <strong>{editingExam.calculatedMaxMarks ?? 0}</strong> marks
+                  </span>
+                  {!editingExam.isLocked &&
+                    editingExam.questionCount > 0 &&
+                    Math.abs(
+                      (editingExam.calculatedMaxMarks ?? 0) -
+                        Number(examForm.maxMarks || 0)
+                    ) >= 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExamForm((p) => ({
+                            ...p,
+                            maxMarks: String(editingExam.calculatedMaxMarks ?? 0),
+                          }))
+                        }
+                        className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+                      >
+                        Match Question Total ({editingExam.calculatedMaxMarks ?? 0})
+                      </button>
+                    )}
+                </div>
+              )}
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-600">
@@ -2877,13 +3224,37 @@ export default function AdminPanelPage() {
                   <select
                     required
                     value={qForm.shiftId}
-                    onChange={(e) => setQForm((p) => ({ ...p, shiftId: e.target.value }))}
+                    onChange={(e) => {
+                      const nextShiftId = e.target.value;
+                      const matchedShift = exams.find((ex) => ex.id === nextShiftId);
+                      const matchedCat = catalogExams.find(
+                        (cx) => cx.id === matchedShift?.examId
+                      );
+                      const catSubjects = (matchedCat?.subjects || [])
+                        .filter((s) => s.isActive)
+                        .map((s) => s.name);
+                      setQForm((p) => ({
+                        ...p,
+                        shiftId: nextShiftId,
+                        subject:
+                          catSubjects.length > 0 && !catSubjects.includes(p.subject)
+                            ? catSubjects[0]
+                            : p.subject,
+                        positiveMarks: matchedShift
+                          ? String(matchedShift.positiveMarks)
+                          : p.positiveMarks,
+                        negativeMarks: matchedShift
+                          ? String(matchedShift.negativeMarks)
+                          : p.negativeMarks,
+                      }));
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
                   >
                     <option value="">Select Examination...</option>
                     {exams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.category} — {ex.name} ({ex.year}, {ex.status})
+                      <option key={ex.id} value={ex.id} disabled={Boolean(ex.isLocked)}>
+                        {ex.category} — {ex.name} ({ex.year}, {ex.status}
+                        {ex.hasAttempts ? ", Locked: Has Attempts" : ex.status === "PUBLISHED" ? ", Locked: Published" : ""})
                       </option>
                     ))}
                   </select>
@@ -2900,23 +3271,33 @@ export default function AdminPanelPage() {
                     onChange={(e) => setQForm((p) => ({ ...p, subject: e.target.value }))}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
                   >
-                    {Array.from(
-                      new Set([
-                        ...(catalogExams
-                          .find(
-                            (cx) =>
-                              cx.id ===
-                              exams.find((sh) => sh.id === qForm.shiftId)?.examId
-                          )
-                          ?.subjects.map((sub) => sub.name) || []),
-                        ...SUBJECT_OPTIONS,
-                        ...(qForm.subject ? [qForm.subject] : []),
-                      ])
-                    ).map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
+                    {(() => {
+                      const shiftExamId = exams.find((sh) => sh.id === qForm.shiftId)?.examId;
+                      const examSubs = (
+                        catalogExams.find((cx) => cx.id === shiftExamId)?.subjects || []
+                      )
+                        .filter((sub) => sub.isActive)
+                        .map((sub) => sub.name);
+                      const list =
+                        examSubs.length > 0
+                          ? Array.from(
+                              new Set([
+                                ...examSubs,
+                                ...(qForm.subject ? [qForm.subject] : []),
+                              ])
+                            )
+                          : Array.from(
+                              new Set([
+                                ...SUBJECT_OPTIONS,
+                                ...(qForm.subject ? [qForm.subject] : []),
+                              ])
+                            );
+                      return list.map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ));
+                    })()}
                   </select>
                 </div>
                 <div>
@@ -2954,9 +3335,31 @@ export default function AdminPanelPage() {
                   </label>
                   <select
                     value={qForm.questionType}
-                    onChange={(e) =>
-                      setQForm((p) => ({ ...p, questionType: e.target.value }))
-                    }
+                    onChange={(e) => {
+                      const nextType = e.target.value;
+                      setQForm((p) => ({
+                        ...p,
+                        questionType: nextType,
+                        ...(nextType === "NUMERICAL"
+                          ? {
+                              optionA: "",
+                              optionB: "",
+                              optionC: "",
+                              optionD: "",
+                              correctOption:
+                                ["A", "B", "C", "D"].includes(p.correctOption.toUpperCase())
+                                  ? ""
+                                  : p.correctOption,
+                            }
+                          : {
+                              correctOption: ["A", "B", "C", "D"].includes(
+                                p.correctOption.toUpperCase()
+                              )
+                                ? p.correctOption.toUpperCase()
+                                : "A",
+                            }),
+                      }));
+                    }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
                   >
                     <option value="MCQ">MCQ</option>
@@ -2967,7 +3370,7 @@ export default function AdminPanelPage() {
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-600">
-                  Question Statement
+                  Question Statement (Supports LaTeX `$...$` and `$$...$$`)
                 </label>
                 <textarea
                   required
@@ -2981,31 +3384,37 @@ export default function AdminPanelPage() {
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
-                {(["A", "B", "C", "D"] as const).map((opt) => {
-                  const key = `option${opt}` as
-                    | "optionA"
-                    | "optionB"
-                    | "optionC"
-                    | "optionD";
-                  return (
-                    <div key={opt}>
-                      <label className="mb-1 block text-xs font-bold text-slate-600">
-                        Option {opt}
-                      </label>
-                      <input
-                        required={qForm.questionType === "MCQ"}
-                        type="text"
-                        value={qForm[key]}
-                        onChange={(e) =>
-                          setQForm((p) => ({ ...p, [key]: e.target.value }))
-                        }
-                        className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
+              {qForm.questionType === "MCQ" ? (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {(["A", "B", "C", "D"] as const).map((opt) => {
+                    const key = `option${opt}` as
+                      | "optionA"
+                      | "optionB"
+                      | "optionC"
+                      | "optionD";
+                    return (
+                      <div key={opt}>
+                        <label className="mb-1 block text-xs font-bold text-slate-600">
+                          Option {opt}
+                        </label>
+                        <input
+                          required
+                          type="text"
+                          value={qForm[key]}
+                          onChange={(e) =>
+                            setQForm((p) => ({ ...p, [key]: e.target.value }))
+                          }
+                          className="w-full rounded-xl border border-slate-200 px-3 py-2 outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-3.5 py-2.5 text-xs text-indigo-900">
+                  Numerical answer questions accept a finite numeric answer only and do not contain MCQ options A–D.
+                </div>
+              )}
 
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -3045,7 +3454,8 @@ export default function AdminPanelPage() {
                   <input
                     required
                     type="number"
-                    step="0.5"
+                    step="0.01"
+                    min={0}
                     value={qForm.positiveMarks}
                     onChange={(e) =>
                       setQForm((p) => ({ ...p, positiveMarks: e.target.value }))
@@ -3060,7 +3470,7 @@ export default function AdminPanelPage() {
                   <input
                     required
                     type="number"
-                    step="0.5"
+                    step="0.01"
                     max={0}
                     value={qForm.negativeMarks}
                     onChange={(e) =>
@@ -3148,9 +3558,9 @@ export default function AdminPanelPage() {
               </button>
             </div>
 
-            <p className="text-base font-bold text-slate-900">
-              {previewQuestion.questionText}
-            </p>
+            <div className="text-base font-bold text-slate-900 leading-relaxed whitespace-pre-line">
+              <LatexRenderer text={previewQuestion.questionText} />
+            </div>
             {getSafeImageSrc(previewQuestion.imageUrl, true) && (
               <img
                 src={getSafeImageSrc(previewQuestion.imageUrl, true)!}
@@ -3159,35 +3569,48 @@ export default function AdminPanelPage() {
               />
             )}
 
-            <div className="mt-4 space-y-2">
-              {(["A", "B", "C", "D"] as const).map((opt) => {
-                const val = previewQuestion[`option${opt}`];
-                const isCorrect = previewQuestion.correctOption === opt;
-                return (
-                  <div
-                    key={opt}
-                    className={`rounded-xl border px-4 py-2.5 text-sm ${
-                      isCorrect
-                        ? "border-emerald-300 bg-emerald-50 font-bold text-emerald-900"
-                        : "border-slate-200 bg-slate-50 text-slate-700"
-                    }`}
-                  >
-                    <span className="mr-2 font-black">{opt}.</span>
-                    {val}
-                    {isCorrect && (
-                      <span className="ml-2 text-xs font-bold text-emerald-700">
-                        (Correct)
-                      </span>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            {String(previewQuestion.questionType || "MCQ").toUpperCase() === "NUMERICAL" ? (
+              <div className="mt-4 rounded-2xl border border-emerald-300 bg-emerald-50 p-4">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                  Numerical Answer Key
+                </p>
+                <p className="mt-1 font-mono text-xl font-black text-emerald-900">
+                  {previewQuestion.correctOption}
+                </p>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-2">
+                {(["A", "B", "C", "D"] as const).map((opt) => {
+                  const val = previewQuestion[`option${opt}`];
+                  const isCorrect = previewQuestion.correctOption === opt;
+                  return (
+                    <div
+                      key={opt}
+                      className={`rounded-xl border px-4 py-2.5 text-sm ${
+                        isCorrect
+                          ? "border-emerald-300 bg-emerald-50 font-bold text-emerald-900"
+                          : "border-slate-200 bg-slate-50 text-slate-700"
+                      }`}
+                    >
+                      <span className="mr-2 font-black">{opt}.</span>
+                      <LatexRenderer text={val || ""} />
+                      {isCorrect && (
+                        <span className="ml-2 text-xs font-bold text-emerald-700">
+                          (Correct)
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
             {previewQuestion.explanation && (
-              <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4 text-xs text-slate-700">
+              <div className="mt-4 rounded-xl border border-indigo-100 bg-indigo-50/60 p-4 text-xs text-slate-700 leading-relaxed whitespace-pre-line">
                 <p className="font-bold text-indigo-800">Explanation:</p>
-                <p className="mt-1">{previewQuestion.explanation}</p>
+                <div className="mt-1">
+                  <LatexRenderer text={previewQuestion.explanation} />
+                </div>
               </div>
             )}
           </div>
@@ -3260,13 +3683,15 @@ export default function AdminPanelPage() {
                       setImportShiftId(e.target.value);
                       setImportPreview(null);
                       setImportConfirmResult(null);
+                      setAllowPartialConfirm(false);
                     }}
                     className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-sm outline-none focus:border-indigo-500"
                   >
                     <option value="">Select target examination...</option>
                     {exams.map((ex) => (
-                      <option key={ex.id} value={ex.id}>
-                        {ex.category} — {ex.name} ({ex.year}, {ex.status})
+                      <option key={ex.id} value={ex.id} disabled={Boolean(ex.isLocked)}>
+                        {ex.category} — {ex.name} ({ex.year}, {ex.status}
+                        {ex.hasAttempts ? ", Locked: Has Attempts" : ex.status === "PUBLISHED" ? ", Locked: Published" : ""})
                       </option>
                     ))}
                   </select>
@@ -3289,7 +3714,7 @@ export default function AdminPanelPage() {
 
               <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-4">
                 <label className="mb-2 block text-xs font-bold text-slate-700">
-                  Upload .CSV or .XLSX File (max 2 MB, 500 rows)
+                  Upload .CSV or .XLSX File (max 1 MB, 500 rows)
                 </label>
                 <input
                   type="file"
@@ -3325,6 +3750,34 @@ export default function AdminPanelPage() {
                 )}
               </div>
 
+              {(importPreview?.isLocked || exams.find((x) => x.id === importShiftId)?.isLocked) && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs font-semibold text-amber-900">
+                  {importPreview?.lockError ||
+                    "This examination paper is published or has student attempts and cannot receive bulk imports. Use Duplicate as Draft on the paper first."}
+                </div>
+              )}
+
+              {importPreview && importPreview.invalidCount > 0 && !importPreview.isLocked && (
+                <div className="rounded-2xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-900 space-y-2">
+                  <p className="font-bold">
+                    {importPreview.invalidCount} invalid or duplicate row(s) detected. By default, all rows must be valid before importing.
+                  </p>
+                  {importPreview.validCount > 0 && (
+                    <label className="flex items-start gap-2 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={allowPartialConfirm}
+                        onChange={(e) => setAllowPartialConfirm(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        Explicitly skip {importPreview.invalidCount} invalid/duplicate row(s) and import only the {importPreview.validCount} valid row(s)
+                      </span>
+                    </label>
+                  )}
+                </div>
+              )}
+
               <div className="flex flex-wrap gap-3">
                 <button
                   type="button"
@@ -3334,18 +3787,23 @@ export default function AdminPanelPage() {
                 >
                   {importLoading ? "Validating..." : "Validate & Preview Rows"}
                 </button>
-                {importPreview && importPreview.validCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={handleConfirmImport}
-                    disabled={importLoading}
-                    className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
-                  >
-                    {importLoading
-                      ? "Importing..."
-                      : `Confirm Import (${importPreview.validCount} Valid Rows)`}
-                  </button>
-                )}
+                {importPreview &&
+                  importPreview.validCount > 0 &&
+                  !importPreview.isLocked &&
+                  (importPreview.invalidCount === 0 || allowPartialConfirm) && (
+                    <button
+                      type="button"
+                      onClick={handleConfirmImport}
+                      disabled={importLoading}
+                      className="rounded-xl bg-emerald-600 px-5 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+                    >
+                      {importLoading
+                        ? "Importing..."
+                        : importPreview.invalidCount > 0
+                        ? `Confirm Partial Import (${importPreview.validCount} Valid Rows)`
+                        : `Confirm Import (${importPreview.validCount} Valid Rows)`}
+                    </button>
+                  )}
               </div>
 
               {importConfirmResult && (
@@ -3430,12 +3888,14 @@ export default function AdminPanelPage() {
         </div>
       )}
 
-      {/* ================= ADD CATEGORY MODAL ================= */}
+      {/* ================= ADD / EDIT CATEGORY MODAL ================= */}
       {catModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-lg font-black text-slate-900">Add Exam Category</h3>
+              <h3 className="text-lg font-black text-slate-900">
+                {editingCategory ? "Edit Exam Category" : "Add Exam Category"}
+              </h3>
               <button
                 onClick={() => setCatModalOpen(false)}
                 className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
@@ -3443,7 +3903,7 @@ export default function AdminPanelPage() {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <form onSubmit={handleCreateCategory} className="space-y-4 text-sm">
+            <form onSubmit={handleSaveCategory} className="space-y-4 text-sm">
               <div>
                 <label className="mb-1 block text-xs font-bold text-slate-600">
                   Category Name
@@ -3469,6 +3929,16 @@ export default function AdminPanelPage() {
                   className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
                 />
               </div>
+              {editingCategory && (
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={newCategoryActive}
+                    onChange={(e) => setNewCategoryActive(e.target.checked)}
+                  />
+                  <span>Category is Active (visible in student catalogue)</span>
+                </label>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -3479,9 +3949,14 @@ export default function AdminPanelPage() {
                 </button>
                 <button
                   type="submit"
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                  disabled={catSubmitting}
+                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
                 >
-                  Create Category
+                  {catSubmitting
+                    ? "Saving..."
+                    : editingCategory
+                    ? "Save Category"
+                    : "Create Category"}
                 </button>
               </div>
             </form>
@@ -3740,20 +4215,88 @@ export default function AdminPanelPage() {
               {syllabusExam.subjects.map((sub) => (
                 <div
                   key={sub.id}
-                  className="rounded-2xl border border-slate-200 p-4 space-y-2"
+                  className={`rounded-2xl border p-4 space-y-2 ${
+                    sub.isActive ? "border-slate-200 bg-white" : "border-slate-200 bg-slate-50/70"
+                  }`}
                 >
-                  <div className="flex items-center justify-between">
-                    <p className="font-bold text-slate-900 text-sm">{sub.name}</p>
-                    <button
-                      onClick={() =>
-                        deleteAdminExamSubject(sub.id)
-                          .then(() => loadAllCoreData())
-                          .catch((err) => notify("error", err.message))
-                      }
-                      className="text-xs font-bold text-rose-600 hover:underline"
-                    >
-                      Remove Subject
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    {editingSubjectId === sub.id ? (
+                      <div className="flex items-center gap-2 flex-1">
+                        <input
+                          type="text"
+                          value={editingSubjectName}
+                          onChange={(e) => setEditingSubjectName(e.target.value)}
+                          className="flex-1 rounded-lg border border-indigo-300 px-2.5 py-1 text-sm font-semibold outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleRenameSubject(sub.id)}
+                          className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-bold text-white"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSubjectId(null);
+                            setEditingSubjectName("");
+                          }}
+                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-600"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-2">
+                        <p
+                          className={`font-bold text-sm ${
+                            sub.isActive ? "text-slate-900" : "text-slate-400 line-through"
+                          }`}
+                        >
+                          {sub.name}
+                        </p>
+                        {!sub.isActive && (
+                          <span className="rounded bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                            Inactive
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-3 text-xs font-bold">
+                      {editingSubjectId !== sub.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSubjectId(sub.id);
+                            setEditingSubjectName(sub.name);
+                          }}
+                          className="text-indigo-600 hover:underline"
+                        >
+                          Rename
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleToggleSubjectActive(sub.id, sub.isActive)}
+                        className="text-amber-700 hover:underline"
+                      >
+                        {sub.isActive ? "Deactivate" : "Activate"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          deleteAdminExamSubject(sub.id)
+                            .then((res) => {
+                              notify("success", res.message || "Subject removed.");
+                              return loadAllCoreData();
+                            })
+                            .catch((err) => notify("error", err.message))
+                        }
+                        className="text-rose-600 hover:underline"
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </div>
                   {sub.chapters.length === 0 ? (
                     <p className="text-xs text-slate-400">No chapters yet.</p>
@@ -3762,20 +4305,85 @@ export default function AdminPanelPage() {
                       {sub.chapters.map((ch) => (
                         <span
                           key={ch.id}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-700"
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                            ch.isActive
+                              ? "bg-slate-100 text-slate-700"
+                              : "bg-slate-100/60 text-slate-400"
+                          }`}
                         >
-                          {ch.name}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              deleteAdminExamChapter(ch.id)
-                                .then(() => loadAllCoreData())
-                                .catch((err) => notify("error", err.message))
-                            }
-                            className="text-slate-400 hover:text-rose-600"
-                          >
-                            ×
-                          </button>
+                          {editingChapterId === ch.id ? (
+                            <>
+                              <input
+                                type="text"
+                                value={editingChapterName}
+                                onChange={(e) => setEditingChapterName(e.target.value)}
+                                className="w-32 rounded border border-indigo-300 bg-white px-1.5 py-0.5 text-xs outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleRenameChapter(ch.id)}
+                                className="text-emerald-600 hover:text-emerald-700"
+                                title="Save chapter name"
+                              >
+                                <Check className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingChapterId(null);
+                                  setEditingChapterName("");
+                                }}
+                                className="text-slate-400 hover:text-slate-700"
+                                title="Cancel"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <span className={ch.isActive ? "" : "line-through"}>
+                                {ch.name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingChapterId(ch.id);
+                                  setEditingChapterName(ch.name);
+                                }}
+                                title="Rename chapter"
+                                className="text-slate-400 hover:text-indigo-600"
+                              >
+                                <Edit3 className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleToggleChapterActive(ch.id, ch.isActive)}
+                                title={ch.isActive ? "Deactivate chapter" : "Activate chapter"}
+                                className={
+                                  ch.isActive
+                                    ? "text-amber-500 hover:text-amber-700"
+                                    : "text-emerald-600 hover:text-emerald-700"
+                                }
+                              >
+                                <Power className="h-3 w-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  deleteAdminExamChapter(ch.id)
+                                    .then((res) => {
+                                      notify("success", res.message || "Chapter removed.");
+                                      return loadAllCoreData();
+                                    })
+                                    .catch((err) => notify("error", err.message))
+                                }
+                                title="Remove chapter"
+                                className="text-slate-400 hover:text-rose-600"
+                              >
+                                ×
+                              </button>
+                            </>
+                          )}
                         </span>
                       ))}
                     </div>
@@ -3783,6 +4391,172 @@ export default function AdminPanelPage() {
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= DUPLICATE PAPER AS DRAFT MODAL ================= */}
+      {dupTargetExam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="text-lg font-black text-slate-900">Duplicate Paper as Draft</h3>
+              <button
+                type="button"
+                disabled={dupSubmitting}
+                onClick={() => setDupTargetExam(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600">
+              Creates a fresh <strong>DRAFT</strong> copy of{" "}
+              <strong>{dupTargetExam.name}</strong> with all{" "}
+              <strong>{dupTargetExam.questionCount}</strong> question(s) and marking rules. Student attempts, scores, bookmarks, and revision logs are never copied.
+            </p>
+            <form onSubmit={handleConfirmDuplicateExam} className="mt-4 space-y-4 text-sm">
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-600">
+                  New Paper Title (Unique within {dupTargetExam.category})
+                </label>
+                <input
+                  required
+                  type="text"
+                  minLength={2}
+                  value={dupName}
+                  onChange={(e) => setDupName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 outline-none focus:border-indigo-500"
+                />
+              </div>
+              <div className="flex justify-end gap-3">
+                <button
+                  type="button"
+                  disabled={dupSubmitting}
+                  onClick={() => setDupTargetExam(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={dupSubmitting}
+                  className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {dupSubmitting ? "Duplicating..." : "Create Draft Copy"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= PUBLISH READINESS MODAL ================= */}
+      {publishTargetExam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-3xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-lg font-black text-slate-900">
+                  Publishing Readiness Check
+                </h3>
+                <p className="text-xs text-slate-500">
+                  {publishTargetExam.category} — {publishTargetExam.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={publishingExam}
+                onClick={() => setPublishTargetExam(null)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {publishLoading || !publishReadiness ? (
+              <div className="flex items-center gap-3 py-8 text-sm text-slate-600">
+                <RefreshCw className="h-4 w-4 animate-spin text-indigo-600" />
+                <span>Validating paper questions and marking rules...</span>
+              </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-center">
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-500">Questions</p>
+                    <p className="text-base font-black text-slate-900">
+                      {publishReadiness.questionCount}
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      {publishReadiness.mcqCount} MCQ • {publishReadiness.numericalCount} Num
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-500">Configured Max</p>
+                    <p className="text-base font-black text-slate-900">
+                      {publishReadiness.configuredMaxMarks}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] font-bold text-slate-500">Calculated Total</p>
+                    <p
+                      className={`text-base font-black ${
+                        Math.abs(
+                          publishReadiness.calculatedMaxMarks -
+                            publishReadiness.configuredMaxMarks
+                        ) < 0.01
+                          ? "text-emerald-700"
+                          : "text-rose-600"
+                      }`}
+                    >
+                      {publishReadiness.calculatedMaxMarks}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {publishReadiness.checks.map((chk) => (
+                    <div
+                      key={chk.key}
+                      className={`flex items-start gap-2.5 rounded-xl border p-3 ${
+                        chk.passed
+                          ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                          : "border-rose-200 bg-rose-50 text-rose-900"
+                      }`}
+                    >
+                      {chk.passed ? (
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
+                      ) : (
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
+                      )}
+                      <div>
+                        <p className="font-bold">{chk.label}</p>
+                        <p className="opacity-85">{chk.detail}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    disabled={publishingExam}
+                    onClick={() => setPublishTargetExam(null)}
+                    className="rounded-xl border border-slate-200 px-4 py-2 font-bold text-slate-700 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!publishReadiness.ready || publishingExam}
+                    onClick={handleConfirmPublishExam}
+                    className="rounded-xl bg-emerald-600 px-5 py-2 font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {publishingExam ? "Publishing..." : "Confirm & Publish Paper"}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
